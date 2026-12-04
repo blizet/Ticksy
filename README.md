@@ -6,6 +6,13 @@ Ticksy is a mobile-first app for [Polymarket](https://polymarket.com). You tell 
 
 > Hackathon project. Currently focused on Polymarket only (no sports / esports).
 
+## One ideology
+
+> **"Entry toh koi bhi bata dega, bhai. Exit with profit, woh Ticksy karwayega."**
+> *(Anyone can tell you when to get in, even an agent. Getting out with profit is the part Ticksy exists to deliver.)*
+
+Everyone can recommend when to enter a market, and our agent does too. But the whole product is built on one belief: **the agent's real job is helping you exit with profit.** That is why every card carries a target price, take-profit, stop-loss and a time limit.
+
 ## The idea
 
 1. **Onboarding picks your interests.** You start with broad topics (geopolitics, politics, economics, crypto) and narrow down as you go, e.g. *Geopolitics → Iran–Israel*.
