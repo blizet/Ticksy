@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "conduence"
+version = "0.1.0"
+description = "Swipe prediction markets in your terminal while your coding agent works."
+requires-python = ">=3.11"
+dependencies = [
+  "textual>=1.0",
+  "httpx>=0.27",
+  "qrcode>=7.4",
+]
+
+[project.scripts]
+conduence = "conduence.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["conduence*"]
