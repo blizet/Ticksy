@@ -1,11 +1,15 @@
-"""Onboarding: preferences in, a working agent out (wallet, triggers, memory, first cards)."""
+"""Onboarding: preferences in, a working agent out (wallet, triggers, memory).
+
+Onboarding never wakes the agent. Only a NewsLiquid ``strategy.triggered`` frame does,
+so every card traces back to a real trigger fire on NewsLiquid.
+"""
 from __future__ import annotations
 
 import asyncio
 import logging
 from typing import Any
 
-from app.agent import memory, pipeline
+from app.agent import memory
 from app.agent.triggers import build_triggers, retire_triggers
 from app.config import get_settings
 from app.db import db, eq
@@ -21,10 +25,7 @@ STEPS = [
     ("triggers", "Writing your news triggers"),
     ("memory", "Researching your topics"),
     ("fleet", "Deploying your agent"),
-    ("first_events", "Finding your first markets"),
 ]
-BOOTSTRAP_EVENTS = 2
-BOOTSTRAP_TIMEOUT_S = 420
 
 
 def initial_steps() -> list[dict[str, Any]]:
@@ -68,28 +69,6 @@ async def markets_for_topic(topic: dict[str, Any]) -> list[dict[str, Any]]:
         events = []
     markets = [m for m in gamma.markets_of(events) if gamma.tradable(m)]
     return sorted(markets, key=lambda m: -(m.get("volume_24h") or 0))[:8]
-
-
-async def _inject_seeds(seeds: list[dict[str, Any]], triggers: list[dict[str, Any]]) -> int:
-    """Fleet mode: the first stories go through the dispatcher like any NewsLiquid frame."""
-    from app.fleet import dispatcher
-
-    by_id = {t["id"]: t for t in triggers}
-    sent = 0
-    for seed in seeds:
-        trigger = by_id.get(seed.get("trigger_id")) or next((t for t in triggers if t.get("provider_strategy_id")), None)
-        try:
-            pid = int(str((trigger or {}).get("provider_strategy_id") or "0"))
-        except ValueError:
-            pid = 0
-        if pid <= 0:
-            continue
-        try:
-            await dispatcher.inject_event(pid, headline=seed["headline"], url=seed.get("url"), name=(trigger or {}).get("name", ""))
-            sent += 1
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("seed injection failed: %s", exc)
-    return sent
 
 
 async def run(user_id: str, payload: dict[str, Any]) -> None:
@@ -207,62 +186,11 @@ async def run(user_id: str, payload: dict[str, Any]) -> None:
             ),
         )
 
-        await progress.mark("first_events", "running")
-        trigger_by_topic = {t["topic"]: t for t in triggers}
-        seeds: list[dict[str, Any]] = []
-        for topic in topics:
-            if len(seeds) >= BOOTSTRAP_EVENTS:
-                break
-            found = articles.get(topic["label"]) or []
-            trigger = trigger_by_topic.get(topic["label"])
-            if found:
-                art = sorted(found, key=lambda a: str(a.get("date") or ""), reverse=True)[0]
-                seeds.append(
-                    {
-                        "trigger_id": trigger["id"] if trigger else None,
-                        "headline": art["title"],
-                        "summary": art.get("snippet") or (art.get("markdown") or "")[:600],
-                        "url": art["url"],
-                        "news_source": art.get("source") or "Firecrawl",
-                    }
-                )
-            elif topic_markets.get(topic["label"]):
-                mover = max(topic_markets[topic["label"]], key=lambda m: abs(m.get("change_1d") or 0))
-                seeds.append(
-                    {
-                        "trigger_id": trigger["id"] if trigger else None,
-                        "headline": f"Market mover: {mover['question']}",
-                        "summary": f"Moved {((mover.get('change_1d') or 0) * 100):+.1f} points in a day on ${mover.get('volume_24h') or 0:,.0f} volume.",
-                        "url": gamma.market_url(mover.get("event_slug"), mover.get("slug")),
-                        "news_source": "Polymarket",
-                    }
-                )
-        if s.fleet_mode:
-            sent = await _inject_seeds(seeds, triggers)
-            await progress.mark("first_events", "done" if sent else "warning",
-                                f"{sent} stories sent to your agent; cards land in a few minutes" if sent
-                                else "Waiting for the first news on your topics")
-            await db().update(
-                "profiles", {"onboarding_status": "done", "onboarding_steps": progress.steps}, [("user_id", eq(user_id))]
-            )
-            await notify(user_id, "onboarding", "Your agent is live", "It will push new markets to Home as your triggers fire.")
-            return
-        events = [
-            await pipeline.create_event(user_id=user_id, agent_id=agent["id"], source="bootstrap", **seed) for seed in seeds
-        ]
-        try:
-            results = await asyncio.wait_for(
-                asyncio.gather(*(pipeline.process_event(e["id"]) for e in events)), timeout=BOOTSTRAP_TIMEOUT_S
-            )
-            cards = sum(len(r) for r in results)
-            await progress.mark("first_events", "done" if cards else "warning", f"{cards} markets ready to swipe")
-        except asyncio.TimeoutError:
-            await progress.mark("first_events", "warning", "Still matching; cards will appear on Home")
-
         await db().update(
             "profiles", {"onboarding_status": "done", "onboarding_steps": progress.steps}, [("user_id", eq(user_id))]
         )
-        await notify(user_id, "onboarding", "Your agent is live", "It will push new markets to Home as your triggers fire.")
+        await notify(user_id, "onboarding", "Your agent is live",
+                     "It wakes when NewsLiquid fires one of your triggers and puts any markets it finds on Home.")
     except Exception as exc:  # noqa: BLE001
         logger.exception("onboarding failed for %s", user_id)
         if progress.current:

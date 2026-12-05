@@ -125,9 +125,6 @@ class Client:
     async def patch_agent(self, **values: Any) -> Any:
         return await self.call("PATCH", "/api/agent", values)
 
-    async def simulate(self, headline: str | None) -> Any:
-        return await self.call("POST", "/api/agent/simulate", {"headline": headline} if headline else {})
-
     async def notifications(self) -> Any:
         return await self.call("GET", "/api/notifications")
 

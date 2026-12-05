@@ -26,7 +26,6 @@ Next comes the **Fund** screen, which shows a QR code for your Privy deposit wal
 | `e` / `u` | set your own entry, stake, take profit, stop loss and time limit / reset them |
 | `r` | read the agent's full reasoning and check it against Hedera HCS |
 | `s` / `m` | save the card / open the market on Polymarket |
-| `n` | give your agent a headline (leave it blank for the latest story on your topics) |
 | `/`, `f` | find people to follow / follow the author of a Remix card |
 | `1`–`4` | For You · Remix · Positions (`x x` closes one) · Agent (`p` pauses it) |
 | `q` | quit |

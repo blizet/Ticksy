@@ -1,9 +1,8 @@
-"""Events in, cards out: NewsLiquid frames, bootstrap stories and simulated events share one path."""
+"""Local mode: NewsLiquid strategy.triggered frames in, cards out. Nothing else wakes the agent."""
 from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
 from typing import Any
 
 from app.agent import workers
@@ -44,33 +43,6 @@ async def ingest_newsliquid(params: dict[str, Any]) -> None:
     inserted = await db().insert("events", event, upsert=True, on_conflict="id", ignore_duplicates=True)
     if inserted:
         spawn(process_event(event["id"]), name=f"event-{event['id']}")
-
-
-async def create_event(
-    *,
-    user_id: str,
-    agent_id: str,
-    trigger_id: str | None,
-    source: str,
-    headline: str,
-    summary: str = "",
-    url: str | None = None,
-    news_source: str | None = None,
-    raw: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    row = {
-        "id": f"{source}-{uuid.uuid4().hex[:20]}",
-        "user_id": user_id,
-        "agent_id": agent_id,
-        "trigger_id": trigger_id,
-        "source": source,
-        "headline": headline[:280],
-        "summary": summary[:2000],
-        "url": url,
-        "news_source": news_source,
-        "raw": raw or {},
-    }
-    return (await db().insert("events", row))[0]
 
 
 async def process_event(event_id: str) -> list[dict[str, Any]]:

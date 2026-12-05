@@ -5,13 +5,23 @@ import type { ClientModule } from 'claude-code'
 
 type Seg = [string, string]
 
+type News = { headline: string; url: string | null; via: string | null }
+
 type Props = {
   id: string
   title: string
+  news?: News | null
   lines: Seg[][]
 }
 
 type State = { hover: boolean }
+
+/**
+ * The news link's row in the region: the top border, the title, then the link. Both of
+ * the rows above it are one line each (truncated), so this row never moves. A left-click
+ * there is for the link, not a pass.
+ */
+const LINK_ROW = 2
 
 /** "b d i inverse <color>" → Text props, leaving out what is not set. */
 function style(code: string) {
@@ -27,14 +37,17 @@ function style(code: string) {
 }
 
 const Card: ClientModule<Props, State> = (props, surface) => {
-  const { Box, Text } = surface.elements
+  const { Box, Text, Link } = surface.elements
   const hover = surface.state?.hover ?? false
+  const news = props.news ?? null
 
   surface.onPointer(ev => {
     if (ev.type === 'enter') surface.setState({ hover: true })
     else if (ev.type === 'leave') surface.setState({ hover: false })
-    else if (ev.type === 'down' && ev.button === 'left') surface.post({ action: 'pass', id: props.id })
-    else if (ev.type === 'down' && ev.button === 'right') surface.post({ action: 'trade', id: props.id })
+    else if (ev.type === 'down' && ev.button === 'left') {
+      if (news?.url && ev.y === LINK_ROW) return
+      surface.post({ action: 'pass', id: props.id })
+    } else if (ev.type === 'down' && ev.button === 'right') surface.post({ action: 'trade', id: props.id })
   })
   surface.onKey(ev => {
     if (ev.key === 'left' || ev.key === 'p' || ev.key === 'h') surface.post({ action: 'pass', id: props.id })
@@ -43,7 +56,28 @@ const Card: ClientModule<Props, State> = (props, surface) => {
 
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={hover ? 'suggestion' : 'subtle'} paddingX={1}>
-      <Text dimColor>{props.title}</Text>
+      <Text dimColor wrap="truncate-end">
+        {props.title}
+      </Text>
+      {news ? (
+        <Box flexDirection="column">
+          {news.url ? (
+            <Text wrap="truncate-end">
+              <Link href={news.url} label={`📰 ${news.headline} ↗`} />
+            </Text>
+          ) : (
+            <Text bold wrap="truncate-end">
+              📰 {news.headline}
+            </Text>
+          )}
+          {news.via ? (
+            <Text dimColor wrap="truncate-end">
+              {news.via}
+            </Text>
+          ) : null}
+          <Text> </Text>
+        </Box>
+      ) : null}
       {props.lines.map(line =>
         line.length === 0 ? (
           <Text> </Text>

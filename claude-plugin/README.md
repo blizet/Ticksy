@@ -33,8 +33,8 @@ Every action shows its key beside it (`p: ← Pass`). Press the key or click the
 | `e` | Set your own entry, stake, take profit, stop loss and time limit |
 | `r` | Read why the agent picked it, checked against Hedera |
 | `s` / `u` | Save the card / undo the last pass |
-| `n` | Give your agent a headline |
-| `f` / `w` | Find people to follow (fills Remix) / open your wallet |
+| `f` | Find people to follow (Remix tab) |
+| `w` | Open your wallet (Agent tab) |
 | `1`–`4` | For You · Remix · Positions · Agent |
 | `←` / `→` · `↑` / `↓` | Move along a row (round past the ends) · between rows (needs the keybinding below) |
 | `a` | Pause or resume your agent (Agent tab) |

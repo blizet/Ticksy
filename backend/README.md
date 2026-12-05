@@ -27,7 +27,7 @@ cp .env.example .env                                 # then fill it in
 
 Every model call uses `LLM_MODEL` (`gpt-6-sol`) at `LLM_REASONING_EFFORT` (`high`). See [app/agent/workers.py](app/agent/workers.py).
 
-**Research worker** ([app/agent/research/](app/agent/research/)) runs when a news trigger fires. It follows the Conduence wake harness: Load Context, then Reasoning, then Decision, then Commit.
+**Research worker** ([app/agent/research/](app/agent/research/)) runs when a NewsLiquid trigger fires, and at no other time: onboarding sends no stories, and there is no endpoint to feed it a headline. Every agent has the compulsory *Geopolitics – Conflict & Diplomacy Watch* trigger next to the ones written for its topics ([app/agent/triggers.py](app/agent/triggers.py)). The API adds it to any agent missing it at startup, and refuses to switch it off on its own. Each card links the article NewsLiquid fired on and names the trigger. It follows the Conduence wake harness: Load Context, then Reasoning, then Decision, then Commit.
 
 - A fixed first search on the headline runs. Then the model plans its own tool calls: `find_markets`, `tag_markets`, `market_snapshot`, `smart_money`, `search_news` and `search_memory`.
 - Before running a plan, code drops follow-ups on market ids no tool returned, URL queries and calls already made in the wake. Budgets cap model calls, tool calls and time.
@@ -64,8 +64,8 @@ By default the research and book workers are the **main Conduence images**: the 
 
 | Missing | Effect |
 | --- | --- |
-| `FIRECRAWL_API_KEY` | Memory is built without articles. First events come from market movers. Simulate needs a typed headline. |
-| `NEWSLIQUID_APP_TOKEN` / `SIX551_TOKEN` | Triggers are saved as `unconfigured` and no live events arrive. Use **Simulate**. |
+| `FIRECRAWL_API_KEY` | Memory is built without articles. |
+| `NEWSLIQUID_APP_TOKEN` / `SIX551_TOKEN` | Triggers are saved as `unconfigured`. Nothing wakes the agent, so no cards arrive. |
 | `HEDERA_*` | Cards show reasoning with `hcs_status = unconfigured`. |
 | `PRIVY_*` | No wallets are created. Paper trading still works. |
 

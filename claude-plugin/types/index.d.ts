@@ -8,7 +8,14 @@ export type Card = {
   id: string
   market: { title: string; outcome: string; end_date?: string | null; url?: string | null }
   prices: { agent_entry?: number | null; current?: number | null; target?: number | null; stop_loss?: number | null }
-  event?: { id?: string; headline?: string | null; url?: string | null; source?: string | null; received_at?: string | null } | null
+  event?: {
+    id?: string
+    headline?: string | null
+    url?: string | null
+    source?: string | null
+    trigger?: string | null
+    received_at?: string | null
+  } | null
   confidence?: number | null
   quote?: string | null
   saved?: boolean
@@ -84,7 +91,6 @@ export type Overlay =
   | { kind: 'reasoning'; card: Card; text?: string; error?: string }
   | { kind: 'people'; query: string; people?: Person[]; error?: string }
   | { kind: 'wallet'; wallet?: Wallet; error?: string }
-  | { kind: 'news'; error?: string }
 
 export type Position = {
   id: string
@@ -122,7 +128,7 @@ export type AgentView = {
   thesis?: string | null
   preferences?: string | null
   memory: { nodes: number; edges: number }
-  triggers: { name?: string | null; topic?: string | null; enabled?: boolean }[]
+  triggers: { name?: string | null; topic?: string | null; enabled?: boolean; required?: boolean }[]
   events: { headline?: string | null; url?: string | null; status?: string | null; received_at?: string | null; cards?: number | null; no_match_reason?: string | null }[]
   error?: string
 }

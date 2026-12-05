@@ -56,14 +56,28 @@ export function hours(h: number | null | undefined): string {
   return days === Math.floor(days) ? `${days.toFixed(0)}d` : `${days.toFixed(1)}d`
 }
 
+/** A time limit in words: "36 hours", "30 days". */
+export function duration(h: number | null | undefined): string {
+  if (!h) return '—'
+  if (h < 48) {
+    const n = Math.round(h)
+    return `${n} hour${n === 1 ? '' : 's'}`
+  }
+  const days = h / 24
+  return `${days === Math.floor(days) ? days.toFixed(0) : days.toFixed(1)} days`
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
 export function ends(iso: string | null | undefined, now: number): string {
   const when = parse(iso)
   if (when === null) return ''
   const h = (when - now) / 3_600_000
   if (h <= 0) return 'awaiting result'
   if (h < 48) return `ends in ${h.toFixed(0)}h`
-  if (h < 24 * 60) return `ends in ${(h / 24).toFixed(0)}d`
-  return `ends ${new Date(when).toISOString().slice(0, 10)}`
+  if (h < 24 * 60) return `ends in ${(h / 24).toFixed(0)} days`
+  const d = new Date(when)
+  return `ends ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`
 }
 
 export function sparkline(values: number[], width = 32): string {
@@ -123,6 +137,22 @@ export function cardTitle(card: Card, mode: Mode, now: number, position: [number
   return top
 }
 
+/** The story behind the card, drawn at its top: the headline (linked) and the trigger that fired. */
+export type News = { headline: string; url: string | null; via: string | null }
+
+export function cardNews(card: Card): News | null {
+  const ev = card.event ?? {}
+  if (!ev.headline) return null
+  return { headline: ev.headline, url: ev.url ?? null, via: ev.trigger ? `NewsLiquid trigger: ${ev.trigger}` : null }
+}
+
+/** Evidence tags the agent cites by ("[ev-18]") mean nothing on a card. */
+export const plainQuote = (text: string): string => text.replace(/\s*\[[a-z]{1,6}-?\d+\]/gi, '').trim()
+
+const LABEL_WIDTH = 13
+const label = (text: string): Seg => [text.padEnd(LABEL_WIDTH), 'd']
+const heading = (text: string): Line => [[text.toUpperCase(), 'b d']]
+
 function smartMoney(card: Card, outcome: string): Line[] {
   const sm = card.smart_money
   if (!sm || !(sm.lean || sm.summary)) return [[['No smart-money signal on this market yet.', 'd']]]
@@ -131,14 +161,20 @@ function smartMoney(card: Card, outcome: string): Line[] {
   const withPick = lean !== null && lean.toLowerCase() === outcome.toLowerCase()
   const color = withPick ? 'success' : 'error'
   const filled = Math.round(strength * 12)
-  const first: Line = [[lean ? `Smart money ${(strength * 100).toFixed(0)}% ${lean} ` : 'Smart money: no lean ', 'b']]
-  if (lean) {
-    first.push(['█'.repeat(filled), color], ['░'.repeat(12 - filled), 'd'], [withPick ? '  with this pick' : '  against this pick', `b ${color}`])
-  }
-  let summary = sm.summary ?? ''
+  const out: Line[] = [
+    lean
+      ? [
+          [`${(strength * 100).toFixed(0)}% on ${lean}  `, 'b'],
+          ['█'.repeat(filled), color],
+          ['░'.repeat(12 - filled), 'd'],
+          [withPick ? '  with this pick' : '  against this pick', `b ${color}`],
+        ]
+      : [['No clear lean', 'b']],
+  ]
+  if (sm.summary) out.push([[sm.summary, 'd']])
   const net = sm.flow_24h?.net_usd?.[outcome]
-  if (net) summary += `${summary ? ' · ' : ''}24h net ${net >= 0 ? '+' : '−'}$${compact(Math.abs(net))} on ${outcome}`
-  return summary ? [first, [[summary, 'd']]] : [first]
+  if (net) out.push([[`24h net flow ${net >= 0 ? '+' : '−'}$${compact(Math.abs(net))} on ${outcome}`, 'd']])
+  return out
 }
 
 /** The card body as styled lines, drawn by the card's surface module or straight into the pane. */
@@ -154,51 +190,50 @@ export function cardLines(
   const yes = outcome.toLowerCase() !== 'no'
   const lines: Line[] = []
 
-  lines.push([[m.title, 'b'], [card.saved ? '  ★' : '', 'warning']])
-  const meta: Line = [[` ${outcome.toUpperCase()} `, `b inverse ${yes ? 'success' : 'error'}`]]
-  const end = ends(m.end_date, now)
-  if (end) meta.push([`  ${end}`, 'd'])
-  if (card.confidence !== null && card.confidence !== undefined) meta.push([`  ${(card.confidence * 100).toFixed(0)}% confident`, 'd'])
-  lines.push(meta, [])
+  // The market, then the trade in one line: side, price, stake.
+  lines.push([[m.title, 'b'], [card.saved ? '  ★ saved' : '', 'warning']])
+  const limit = mode === 'for_you' && n.entry < n.current - 1e-9
+  lines.push([
+    [` BUY ${outcome.toUpperCase()} `, `b inverse ${yes ? 'success' : 'error'}`],
+    [limit ? `  limit ${cents(n.entry)}` : `  at ${cents(n.current)}`, 'b'],
+    ['  ·  ', 'd'],
+    [`${usd(n.stake)} stake`, 'b'],
+  ])
+  const facts = [ends(m.end_date, now)]
+  if (card.confidence !== null && card.confidence !== undefined) facts.push(`${(card.confidence * 100).toFixed(0)}% confident`)
+  const shown = facts.filter(Boolean)
+  if (shown.length) lines.push([[shown.join('  ·  '), 'd']])
+  lines.push([])
 
-  lines.push(...smartMoney(card, outcome), [])
+  lines.push(heading('Smart money'), ...smartMoney(card, outcome), [])
 
   const who = card.suggested_by
-  const label = mode === 'remix' && who?.handle ? `@${who.handle}'s pick` : "Agent's call"
-  lines.push([[label.toUpperCase(), 'b d']])
-  if (card.quote) lines.push([[`“${card.quote}”`, 'i']])
+  lines.push(heading(mode === 'remix' && who?.handle ? `@${who.handle}'s pick` : "Agent's call"))
+  if (card.quote) lines.push([[`“${plainQuote(card.quote)}”`, 'i']], [])
   lines.push([
-    [`${mode === 'remix' ? 'Picked' : 'Agent'} ${cents(p.agent_entry)}`, ''],
-    ['  ·  ', 'd'],
-    [`Now ${cents(p.current)}`, 'b suggestion'],
-    ['  ·  ', 'd'],
-    [`Target ${cents(p.target)}`, ''],
+    label(mode === 'remix' ? 'Picked at' : 'Agent entry'),
+    [cents(p.agent_entry), 'b'],
+    ['     Now ', 'd'],
+    [cents(p.current), 'b suggestion'],
+    ['     Target ', 'd'],
+    [cents(p.target), 'b success'],
   ])
-  const limit = mode === 'for_you' && n.entry < n.current - 1e-9
-  lines.push([[`${limit ? `Your limit ${cents(n.entry)}` : 'Buy at market'} · $${n.stake}`, 'd']], [])
-
-  const customExit = custom.target_price !== undefined || custom.stop_loss !== undefined || custom.time_limit_hours !== undefined
-  lines.push([[`EXIT PLAN${customExit ? '  (custom)' : ''}`, 'b d']])
-  lines.push([
-    ['Take profit ', 'd'],
-    [cents(n.target), 'b success'],
-    [` ${pct(n.target, n.entry)}`, 'd'],
-    ['  ·  Stop ', 'd'],
-    [cents(n.stop), 'b error'],
-    [` ${pct(n.stop, n.entry)}`, 'd'],
-    ['  ·  ', 'd'],
-    [hours(n.hours), 'b'],
-  ])
-
   if (opts.history.length > 1) {
     const first = opts.history[0] ?? 0
     const last = opts.history[opts.history.length - 1] ?? 0
-    lines.push([], [
-      ['24h ', 'd'],
-      [sparkline(opts.history, 30), last >= first ? 'success' : 'error'],
+    lines.push([
+      label('Last 24h'),
+      [sparkline(opts.history, 24), last >= first ? 'success' : 'error'],
       [`  ${cents(first)} → ${cents(last)}`, 'd'],
     ])
   }
+  lines.push([])
+
+  const customExit = custom.target_price !== undefined || custom.stop_loss !== undefined || custom.time_limit_hours !== undefined
+  lines.push(heading(`Exit plan${customExit ? ' (yours)' : ''}`))
+  lines.push([label('Take profit'), [cents(n.target), 'b success'], [`  ${pct(n.target, n.entry)}`, 'd']])
+  lines.push([label('Stop loss'), [cents(n.stop), 'b error'], [`  ${pct(n.stop, n.entry)}`, 'd']])
+  lines.push([label('Time limit'), [duration(n.hours), 'b']])
 
   const bits: string[] = []
   if (custom.entry_price !== undefined) bits.push(`limit ${cents(custom.entry_price)}`)
@@ -206,15 +241,14 @@ export function cardLines(
   if (custom.target_price !== undefined) bits.push(`TP ${cents(custom.target_price)}`)
   if (custom.stop_loss !== undefined) bits.push(`SL ${cents(custom.stop_loss)}`)
   if (custom.time_limit_hours !== undefined) bits.push(`time ${hours(custom.time_limit_hours)}`)
-  lines.push([])
-  if (bits.length) lines.push([[`✎ Your numbers: ${bits.join(' · ')}`, 'suggestion']])
+  if (bits.length) lines.push([], [[`✎ Your numbers: ${bits.join(' · ')}`, 'suggestion']])
 
   const h = card.hedera ?? {}
   if (h.status === 'published' && h.topic_id) {
     const seq = h.sequence_numbers?.[0]
-    lines.push([['⛓ Reasoning anchored on Hedera', 'success'], [` · topic ${h.topic_id} msg #${seq ?? '?'}`, 'd']])
+    lines.push([], [['⛓ Reasoning anchored on Hedera', 'success'], [` · topic ${h.topic_id} · msg #${seq ?? '?'}`, 'd']])
   } else if (h.status === 'pending') {
-    lines.push([['⛓ Anchoring reasoning on Hedera…', 'warning']])
+    lines.push([], [['⛓ Anchoring reasoning on Hedera…', 'warning']])
   }
   return lines
 }

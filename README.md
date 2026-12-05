@@ -18,9 +18,9 @@ Everyone can recommend when to enter a market, and our agent does too. But the w
 1. **Onboarding picks your interests.** You start with broad topics (geopolitics, politics, economics, crypto) and narrow down as you go, e.g. *Geopolitics → Iran–Israel*.
 2. **The agent builds itself around your choices.** From the onboarding form it automatically creates:
    - an **agent** that tracks your topics,
-   - **triggers** for each specific topic you picked (modelled on templates like *Geopolitics – Conflict & Diplomacy Watch*, *US Politics & Elections Pulse*, *Trade, Sanctions & Tech-Policy Shock*),
+   - **triggers** for each specific topic you picked (modelled on templates like *Geopolitics – Conflict & Diplomacy Watch*, *US Politics & Elections Pulse*, *Trade, Sanctions & Tech-Policy Shock*), plus the *Geopolitics – Conflict & Diplomacy Watch* trigger itself, which every agent carries and can't switch off on its own,
    - a **memory** built by fetching news and articles (Firecrawl) and reasoning about how they relate.
-3. **Events become cards.** When news fires a trigger, the agent suggests 3–4 Polymarket markets for that event, ranked by how well the news lines up with the market movement and how confident the agent is.
+3. **Events become cards.** Only a NewsLiquid trigger wakes the agent. When news fires one, the agent suggests 3–4 Polymarket markets for that event, ranked by how well the news lines up with the market movement and how confident the agent is.
 4. **You swipe.** Right = generate a quote at the current price. Left = skip. Swipes update your memory, which shapes future recommendations.
 
 ## Home screen

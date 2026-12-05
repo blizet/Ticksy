@@ -81,27 +81,6 @@ class NameScreen(ModalScreen[str]):
         self.dismiss(event.value.strip())
 
 
-class TextPrompt(ModalScreen[str | None]):
-    DEFAULT_CSS = """
-    TextPrompt { align: center middle; }
-    TextPrompt > Vertical { width: 72; height: auto; border: round $accent; padding: 1 2; background: $surface; }
-    """
-    BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
-
-    def __init__(self, title: str, hint: str, placeholder: str = "") -> None:
-        super().__init__()
-        self._title, self._hint, self._placeholder = title, hint, placeholder
-
-    def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static(f"[b]{self._title}[/b]\n[dim]{self._hint}[/dim]\n")
-            yield Input(placeholder=self._placeholder)
-
-    @on(Input.Submitted)
-    def done(self, event: Input.Submitted) -> None:
-        self.dismiss(event.value.strip())
-
-
 class EditModal(ModalScreen[dict | None]):
     """Row 4 of the card: your own entry, stake and exits."""
 
@@ -774,8 +753,8 @@ class StackPane(Vertical):
                 lines = ["\n[b]You're all caught up.[/b]\n"]
                 if pending:
                     lines.append("Your agent is reading: " + "; ".join(escape(p.get("headline") or "") for p in pending[:2]))
-                lines.append("New cards arrive as the news breaks. Meanwhile:")
-                lines.append("  [b]Tab[/b] → Remix (friends' picks)   [b]n[/b] → feed the agent a headline   [b]/[/b] → find people")
+                lines.append("New cards arrive when NewsLiquid fires one of your triggers and your agent finds a market. Meanwhile:")
+                lines.append("  [b]Tab[/b] → Remix (friends' picks)   [b]/[/b] → find people")
                 view.update(Text.from_markup("\n".join(lines)))
             status.update(f"{len(self.cards)} cards")
             return
@@ -1007,7 +986,7 @@ class AgentPane(VerticalScroll):
             out.append(line, style="dim")
             out.append_text(Text.from_markup(fmt.link(e.get("url"), escape((e.get("headline") or "")[:90]))))
             out.append(f"  {e['cards']} cards\n" if e.get("cards") else f"  {e.get('no_match_reason') or e.get('status') or ''}\n", style="dim")
-        out.append("\np pause/resume · n feed it a headline", style="dim")
+        out.append("\np pause/resume", style="dim")
         self.query_one("#abody", Static).update(out)
 
     async def toggle(self) -> None:
@@ -1034,7 +1013,6 @@ class MainScreen(Screen[None]):
         Binding("m", "market", "Open market", show=False),
         Binding("f", "follow", "Follow", show=False),
         Binding("slash", "people", "People"),
-        Binding("n", "simulate", "Feed news"),
         Binding("p", "pause", "Pause agent", show=False),
         Binding("x", "close", "Close pos.", show=False),
         Binding("w", "fund", "Wallet"),
@@ -1151,23 +1129,6 @@ class MainScreen(Screen[None]):
 
     def action_people(self) -> None:
         self.app.push_screen(PeopleModal(self.client))
-
-    def action_simulate(self) -> None:
-        async def fire(headline: str | None) -> None:
-            if headline is None:
-                return
-            try:
-                await self.client.simulate(headline or None)
-            except ApiError as exc:
-                self.notify(str(exc), severity="error", timeout=8)
-                return
-            self.notify("Your agent is reading it. Cards land here in about a minute.", timeout=6)
-
-        self.app.push_screen(
-            TextPrompt("Feed your agent a headline", "Type a headline, or leave it blank for the freshest story on your topics.",
-                       "e.g. Fed signals a cut in December"),
-            lambda h: self.run_worker(fire(h)),
-        )
 
     async def action_pause(self) -> None:
         if self.tab == "agent":
