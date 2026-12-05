@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import logging
 import time
-import uuid
-from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -77,20 +75,3 @@ async def push_positions(agent_id: str, user_id: str, open_positions: list[dict[
         logger.warning("positions push failed for %s: %s", agent_id, exc)
         return False
     return bool(res.get("ok", True))
-
-
-async def inject_event(provider_strategy_id: int, *, headline: str, url: str | None = None, name: str = "") -> dict[str, Any]:
-    """Fire a NewsLiquid-shaped ``strategy.triggered`` frame through the dispatcher (POST /events/trigger).
-
-    The envelope's headline is ``params.text`` (wake_envelope.build_envelope), and the
-    event id is derived from ``params.id``, so each injection is a distinct event.
-    """
-    params = {
-        "id": f"sim-{uuid.uuid4().hex[:20]}",
-        "text": headline[:500],
-        "createdAt": datetime.now(timezone.utc).isoformat(),
-        "strategy": {"id": int(provider_strategy_id), "name": name or "simulated"},
-    }
-    if url:
-        params["link"] = url
-    return await _post("/events/trigger", {"params": params}, timeout=15.0)

@@ -19,7 +19,7 @@ CARD_COLUMNS = (
     "id,event_id,user_id,agent_id,rank,condition_id,market_slug,event_slug,title,outcome,token_id,outcome_index,image,"
     "end_date,tick_size,min_size,agent_entry,price_at_suggest,target_price,stop_loss,time_limit_hours,stake_usd,"
     "confidence,relevance,quote,rationale,tags,smart_money,hcs_status,hcs_topic_id,hcs_sequence_numbers,"
-    "reasoning_sha256,created_at,events(id,headline,summary,url,news_source,source,received_at)"
+    "reasoning_sha256,created_at,events(id,headline,summary,url,news_source,source,received_at,triggers(name))"
 )
 
 
@@ -106,6 +106,7 @@ def serialize(
             "url": event.get("url"),
             "source": event.get("news_source"),
             "kind": event.get("source"),
+            "trigger": ((event.get("triggers") or {}).get("name")) or None,
             "received_at": event.get("received_at"),
         },
         "group": card.get("_group"),

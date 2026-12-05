@@ -118,6 +118,24 @@ async def upsert_persona(p: dict[str, Any]) -> tuple[str, dict[str, Any], dict[s
     return uid, agent, trigger
 
 
+async def _demo_event(*, user_id: str, agent_id: str, trigger_id: str | None, headline: str, summary: str = "",
+                      url: str | None = None, news_source: str | None = None) -> dict[str, Any]:
+    """An event row for a demo persona. Real users' agents only wake on NewsLiquid fires."""
+    row = {
+        "id": f"bootstrap-{uuid.uuid4().hex[:20]}",
+        "user_id": user_id,
+        "agent_id": agent_id,
+        "trigger_id": trigger_id,
+        "source": "bootstrap",
+        "headline": headline[:280],
+        "summary": summary[:2000],
+        "url": url,
+        "news_source": news_source,
+        "raw": {},
+    }
+    return (await db().insert("events", row))[0]
+
+
 async def llm_cards(p: dict[str, Any], uid: str, agent: dict[str, Any], trigger: dict[str, Any]) -> int:
     headline, summary, url, source = None, "", None, "Polymarket"
     if get_settings().firecrawl_api_key:
@@ -134,8 +152,8 @@ async def llm_cards(p: dict[str, Any], uid: str, agent: dict[str, Any], trigger:
         mover = max(markets, key=lambda m: abs(m.get("change_1d") or 0))
         headline = f"Market mover: {mover['question']}"
         summary = f"Moved {(mover.get('change_1d') or 0) * 100:+.1f} points in 24h."
-    event = await pipeline.create_event(
-        user_id=uid, agent_id=agent["id"], trigger_id=trigger["id"], source="bootstrap",
+    event = await _demo_event(
+        user_id=uid, agent_id=agent["id"], trigger_id=trigger["id"],
         headline=headline, summary=summary, url=url, news_source=source,
     )
     cards = await pipeline.process_event(event["id"])
@@ -160,8 +178,8 @@ async def quick_cards(p: dict[str, Any], uid: str, agent: dict[str, Any], trigge
     if not markets:
         return 0
     lead = markets[0]
-    event = await pipeline.create_event(
-        user_id=uid, agent_id=agent["id"], trigger_id=trigger["id"], source="bootstrap",
+    event = await _demo_event(
+        user_id=uid, agent_id=agent["id"], trigger_id=trigger["id"],
         headline=f"Most traded in {p['topic']['label']}: {lead['question']}",
         summary="Seeded from Polymarket's busiest markets for this topic.",
         url=gamma.market_url(lead.get("event_slug"), lead.get("slug")), news_source="Polymarket",

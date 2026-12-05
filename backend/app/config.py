@@ -92,7 +92,6 @@ class Settings:
     enable_news_wss: bool
     enable_watcher: bool
     watcher_interval_s: float
-    enable_simulate: bool
 
     # Fleet mode: the main Conduence event-dispatcher + orchestrator-worker images run the
     # research and book workers; this API is their control plane.
@@ -227,7 +226,6 @@ def get_settings() -> Settings:
         enable_news_wss=_bool("ENABLE_NEWS_WSS", True),
         enable_watcher=_bool("ENABLE_WATCHER", True),
         watcher_interval_s=_float("WATCHER_INTERVAL_S", 20.0),
-        enable_simulate=_bool("ENABLE_SIMULATE", True),
         worker_mode_raw=_env("WORKER_MODE", "auto").lower(),
         event_dispatcher_url=_env("EVENT_DISPATCHER_URL").rstrip("/"),
         event_dispatcher_auth_token=_env("EVENT_DISPATCHER_AUTH_TOKEN") or _env("INGESTION_AUTH_TOKEN"),

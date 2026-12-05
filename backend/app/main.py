@@ -65,6 +65,7 @@ async def lifespan(_: FastAPI):
             stream.start()
         if s.hedera_ready:
             spawn(_republish_pending(), name="hcs-backfill")
+        spawn(_ensure_required_triggers(), name="required-triggers")
     logger.info("workers: %s", "fleet (main dispatcher + orchestrator-worker)" if s.fleet_mode else "local (in-process)")
     logger.info("trading mode: %s%s", s.trading_mode, " (KILL SWITCH ON)" if s.trading_kill_switch else "")
     try:
@@ -78,6 +79,20 @@ async def lifespan(_: FastAPI):
         await runtime.aclose()
         await http.aclose()
         await db_module.aclose()
+
+
+async def _ensure_required_triggers() -> None:
+    """Every real user's agent carries the compulsory geopolitics trigger (app/agent/triggers.py)."""
+    from app.agent.triggers import ensure_required_everywhere
+
+    await asyncio.sleep(3)
+    try:
+        changed = await ensure_required_everywhere()
+    except Exception:  # noqa: BLE001
+        logger.exception("required trigger backfill failed")
+        return
+    if changed:
+        logger.info("required geopolitics trigger added or repaired on %d agents", changed)
 
 
 async def _republish_pending() -> None:

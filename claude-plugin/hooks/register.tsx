@@ -656,17 +656,6 @@ async function startSwiping($: $): Promise<void> {
   void job('summary', () => refreshSummary($))
 }
 
-async function feedNews($: $, headline: string): Promise<void> {
-  try {
-    await call($, rt.api, 'POST', '/api/agent/simulate', headline.trim() ? { headline: headline.trim() } : {})
-  } catch (err) {
-    await setOverlay($, o => (o?.kind === 'news' ? { kind: 'news', error: errorText(err) } : o))
-    return
-  }
-  await setOverlay($, () => null)
-  await say($, 'Your agent is reading it. Cards land here in about a minute.')
-}
-
 // ------------------------------------------------------------ positions, agent, notes, status line
 
 async function loadPositions($: $): Promise<void> {
@@ -703,7 +692,7 @@ async function loadAgent($: $): Promise<void> {
     const view: AgentView = {
       ...(data.agent ?? {}),
       memory: { nodes: data.memory?.nodes ?? 0, edges: data.memory?.edges ?? 0 },
-      triggers: data.triggers ?? [],
+      triggers: (data.triggers ?? []).map(tr => ({ name: tr.name, topic: tr.topic, enabled: tr.enabled, required: tr.required === true })),
       events: (data.events ?? []).slice(0, 8),
     }
     await setAgentView($, () => plain(view))
@@ -951,18 +940,14 @@ async function keyAction($: $, key: string): Promise<void> {
   }
   if (ov) return
   if (key === 'q') return closePane($)
-  if (key === 'n') {
-    await setOverlay($, () => ({ kind: 'news' }))
-    return
-  }
-  if (key === 'f') return searchPeople($, '')
-  if (key === 'w') {
-    await setOverlay($, () => ({ kind: 'wallet' }))
-    return loadWallet($)
-  }
   const to = TAB_KEYS[key]
   if (to) return switchTab($, to)
   const t = await read($, tab)
+  if (t === 'remix' && key === 'f') return searchPeople($, '')
+  if (t === 'agent' && key === 'w') {
+    await setOverlay($, () => ({ kind: 'wallet' }))
+    return loadWallet($)
+  }
   if (t === 'agent' && key === 'a') return togglePause($)
   if (!isMode(t)) return
   if (key === 'left' || key === 'p') return pass($, t)
@@ -1598,22 +1583,10 @@ export const register: Register = (on, options) => {
         )
       }
 
-      if (ov.kind === 'wallet') {
-        return frame(
-          <Text bold>Wallet</Text>,
-          walletView(ov.wallet, ov.error),
-          <Box marginTop={1}>{row(act('back-overlay', 'b', '‹ Back', () => setOverlay($, () => null)))}</Box>,
-        )
-      }
-
       return frame(
-        <Text bold>Feed your agent a headline</Text>,
-        <Text dimColor>Type a headline, or leave it blank for the freshest story on your topics.</Text>,
-        ov.error ? <Text color="error">{ov.error}</Text> : null,
-        <Input key="headline" placeholder="e.g. Fed signals a cut in December" submitLabel="Send" autoFocus onSubmit={value => void feedNews($, value)} />,
-        <Box marginTop={1}>
-          <Button key="cancel" label="Back" onPress={() => void setOverlay($, () => null)} />
-        </Box>,
+        <Text bold>Wallet</Text>,
+        walletView(ov.wallet, ov.error),
+        <Box marginTop={1}>{row(act('back-overlay', 'b', '‹ Back', () => setOverlay($, () => null)))}</Box>,
       )
     }
 
@@ -1638,16 +1611,18 @@ export const register: Register = (on, options) => {
         ))}
       </Box>
     )
-    // Everything that isn't about the card in front of you.
+    // Everything that isn't about the card in front of you, on the tab it belongs to:
+    // finding people fills Remix, and the wallet sits with your agent.
     const tools = (
       <Box marginTop={1}>
         {row(
-          act('news', 'n', 'Feed a headline', () => setOverlay($, () => ({ kind: 'news' }))),
-          act('people', 'f', 'Find people', () => searchPeople($, '')),
-          act('wallet', 'w', 'Wallet', async () => {
-            await setOverlay($, () => ({ kind: 'wallet' }))
-            await loadWallet($)
-          }),
+          t === 'remix' ? act('people', 'f', 'Find people', () => searchPeople($, '')) : null,
+          t === 'agent'
+            ? act('wallet', 'w', 'Wallet', async () => {
+                await setOverlay($, () => ({ kind: 'wallet' }))
+                await loadWallet($)
+              })
+            : null,
           exitButton,
         )}
       </Box>
@@ -1673,8 +1648,8 @@ export const register: Register = (on, options) => {
             <Box flexDirection="column" rowGap={1}>
               <Text bold>You're all caught up.</Text>
               {stack.pending.length ? <Text dimColor>Your agent is reading: {stack.pending.slice(0, 2).join('; ')}</Text> : null}
-              <Text>New cards land here as the news breaks. This panel checks every few seconds.</Text>
-              <Text dimColor>Meanwhile: 2 shows friends' picks · n feeds your agent a headline · f finds people to follow.</Text>
+              <Text>New cards land here when your agent finds a market worth trading. This panel checks every few seconds.</Text>
+              <Text dimColor>Your agent wakes only when NewsLiquid fires one of your triggers. Meanwhile, 2 shows friends' picks in Remix.</Text>
             </Box>
           )
         return frame(
@@ -1694,33 +1669,36 @@ export const register: Register = (on, options) => {
       const position: [number, number] | null = group.length < 2 && !top.group ? null : [Math.max(0, total - group.length), total]
       const title = F.cardTitle(top, mode, now, position)
       const lines = F.cardLines(top, { mode, custom, defaultStake: prof.defaultStake, history, now })
+      const news = F.cardNews(top)
 
       let cardView
       if (e.surface === 'terminal' || e.surface === 'desktop') {
         const { Client } = $.ui.resolve(e)
-        cardView = <Client key="card" module="./card.tsx" props={{ id: top.id, title, lines }} />
+        cardView = <Client key="card" module="./card.tsx" props={{ id: top.id, title, news, lines }} />
       } else {
         cardView = (
           <Box flexDirection="column" borderStyle="round" borderColor="subtle" paddingX={1}>
-            <Text dimColor>{title}</Text>
+            <Text dimColor wrap="truncate-end">
+              {title}
+            </Text>
+            {news ? (
+              <Box flexDirection="column">
+                {news.url ? <Link href={news.url} label={`📰 ${news.headline} ↗`} /> : <Text bold>📰 {news.headline}</Text>}
+                {news.via ? <Text dimColor>{news.via}</Text> : null}
+                <Text> </Text>
+              </Box>
+            ) : null}
             {lines.map(segs)}
           </Box>
         )
       }
 
-      const ev = top.event ?? {}
       const who = top.suggested_by
       return frame(
         header,
         stack.error ? <Text color="error">{stack.error}</Text> : null,
         cardView,
         keysBar('card'),
-        ev.headline ? (
-          <Box flexDirection="row" columnGap={1}>
-            <Text dimColor>News:</Text>
-            {ev.url ? <Link href={ev.url} label={ev.headline} /> : <Text>{ev.headline}</Text>}
-          </Box>
-        ) : null,
         // The two moves first and loudest, then everything else you can do with this card.
         <Box marginTop={1} flexDirection="column">
           {row(
@@ -1821,8 +1799,10 @@ export const register: Register = (on, options) => {
         <Text dimColor={!tr.enabled}>
           {tr.enabled ? '● ' : '○ '}
           {tr.name ?? ''} <Text dimColor>{tr.topic ?? ''}</Text>
+          {tr.required ? <Text color="suggestion"> · required</Text> : null}
         </Text>
       )),
+      <Text dimColor>Only these NewsLiquid triggers wake your agent.</Text>,
       <Box marginTop={1}>
         <Text bold color="suggestion">
           Recent news it read

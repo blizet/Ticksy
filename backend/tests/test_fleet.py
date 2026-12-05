@@ -197,6 +197,20 @@ def test_run_report_completes_cards_and_anchors_them(fx):
     assert again["inserted"] is False and len(fx.db.t["orchestrator_runs"]) == 1 and fx.enqueued == [card["id"]]
 
 
+def test_run_report_links_the_article_newsliquid_fired_on(fx):
+    asyncio.run(intents.handle(_enter_body()))
+    event_id = f"nl-4242-aaa:{AGENT}"
+    frame = {"id": "n-77", "text": "Iran and US resume talks in Oman\nMore detail", "link": "https://www.reuters.com/world/iran-talks",
+             "newsType": "Reuters", "createdAt": "2026-12-05T15:30:04Z", "strategy": {"id": 4242, "name": "Iran watch"}}
+    report = {"run": {"run_id": "run-1", "user_id": USER, "agent_id": AGENT, "trigger_id": TRIGGER, "event_id": event_id,
+                      "status": "completed", "context_snapshot": {"wake_role": "research"},
+                      "event_details": {"source": "newsliquid", "headline": "Iran and US resume talks in Oman", "raw": frame}}}
+    asyncio.run(runs.persist(event_id, report))
+    event = next(e for e in fx.db.t["events"] if e["id"] == event_id)
+    assert event["url"] == "https://www.reuters.com/world/iran-talks" and event["news_source"] == "Reuters"
+    assert event["raw"]["strategy"]["id"] == 4242 and event["trigger_id"] == TRIGGER
+
+
 def test_internal_auth_matches_main(fx):
     with pytest.raises(HTTPException) as e:
         internal._authorize(None, None)

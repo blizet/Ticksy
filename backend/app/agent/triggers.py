@@ -1,4 +1,10 @@
-"""The agent writes one NewsLiquid trigger per chosen topic, adapting a reference template."""
+"""NewsLiquid triggers: one compulsory geopolitics trigger, plus one the agent writes per chosen topic.
+
+Every agent carries REQUIRED_TRIGGER, the team's "Geopolitics – Conflict & Diplomacy Watch",
+on top of the triggers it adapts to the user's topics. It can't be switched off on its own:
+pausing the agent pauses it with the rest. It is marked by ``form.required`` (NewsLiquid
+never sees that key: build_strategy_payload sends only sources, interval and conditions).
+"""
 from __future__ import annotations
 
 import asyncio
@@ -16,6 +22,55 @@ from app.polymarket.umbrella import CATEGORY_BY_SLUG
 logger = logging.getLogger(__name__)
 
 MAX_TRIGGERS = 5
+
+REQUIRED_TEMPLATE_ID = "geopolitics-conflict-diplomacy"
+REQUIRED_TRIGGER: dict[str, Any] = {
+    "name": "Geopolitics – Conflict & Diplomacy Watch",
+    "description": "Watch for conflict and diplomatic developments. Verify the original report and the resolution"
+    " rules of any related Polymarket market before acting.",
+    "topic": "Geopolitics",
+    "topic_tags": ["Geopolitics", "Conflict", "Diplomacy"],
+    "form": {
+        "required": True,
+        "news_types": ["Reuters", "Bloomberg", "BBC", "CNN", "FT", "Interfax", "TASS", "USTR", "Treasury", "Twitter",
+                       "Telegram", "Truth Social"],
+        "intervalSeconds": 60,
+        "condition_groups": [
+            {"id": "conflict", "logic": "and", "items": [
+                {"type": "metric", "metric": "news_score", "operator": ">=", "value": 70},
+                {"type": "keyword", "operator": "hit", "matchType": "contains", "keywords": [
+                    "Iran", "Israel", "Gaza", "Ukraine", "Russia", "ceasefire", "sanctions package", "NATO", "Taiwan",
+                    "invasion", "missile strike", "hostage deal", "nuclear talks", "troop deployment", "airstrike"]},
+            ]},
+            {"id": "urgent", "logic": "and", "items": [
+                {"type": "metric", "metric": "news_score", "operator": ">=", "value": 80},
+                {"type": "keyword", "operator": "hit", "matchType": "contains", "keywords": [
+                    "breaking", "confirmed strike", "martial law", "evacuation order", "emergency session"]},
+            ]},
+        ],
+    },
+}
+
+
+def is_required(trigger: dict[str, Any]) -> bool:
+    form = trigger.get("form")
+    return isinstance(form, dict) and form.get("required") is True
+
+
+def required_row(user_id: str, agent_id: str) -> dict[str, Any]:
+    spec = REQUIRED_TRIGGER
+    return {
+        "user_id": user_id,
+        "agent_id": agent_id,
+        "template_id": REQUIRED_TEMPLATE_ID,
+        "name": spec["name"],
+        "description": spec["description"],
+        "topic": spec["topic"],
+        "topic_tags": list(spec["topic_tags"]),
+        "form": json.loads(json.dumps(spec["form"])),
+        "thesis_text": "Required on every agent: major conflict and diplomacy news moves geopolitics markets.",
+        "provider_status": "pending" if get_settings().newsliquid_ready else "unconfigured",
+    }
 
 SYSTEM = """You configure real-time news triggers (NewsLiquid strategies) for a Polymarket trading agent.
 Each trigger watches the news firehose and fires when a story matches. Your triggers decide which
@@ -145,9 +200,61 @@ async def build_triggers(
                 "provider_status": "pending" if get_settings().newsliquid_ready else "unconfigured",
             }
         )
+    rows.insert(0, required_row(user_id, agent_id))
     saved = await db().insert("triggers", rows)
     await asyncio.gather(*(register(row) for row in saved))
     return agent_name, await db().select("triggers", [("agent_id", eq(agent_id)), ("order", "created_at.asc")])
+
+
+async def ensure_required(agent: dict[str, Any]) -> bool:
+    """Give the agent its compulsory trigger, registered and on (unless the agent is paused).
+
+    Idempotent. Returns True when something changed, so fleet routes need a re-sync.
+    """
+    rows = await db().select("triggers", [("agent_id", eq(agent["id"]))])
+    current = next((t for t in rows if is_required(t)), None)
+    changed = False
+    if current is None:
+        current = (await db().insert("triggers", required_row(str(agent["user_id"]), str(agent["id"]))))[0]
+        changed = True
+    if get_settings().newsliquid_ready and not current.get("provider_strategy_id"):
+        await register(current)
+        current = await db().one("triggers", [("id", eq(current["id"]))]) or current
+        changed = True
+    should_run = agent.get("status") != "paused"
+    if current.get("provider_strategy_id") and bool(current.get("enabled", True)) != should_run:
+        await set_enabled(current, should_run, agent_paused=not should_run)
+        changed = True
+    return changed
+
+
+async def ensure_required_everywhere() -> int:
+    """Startup backfill: every real user's agent gets the compulsory trigger. Returns agents changed."""
+    # Demo personas never run, and onboarding writes the trigger itself (a backfill mid-way would double it).
+    ready = {
+        r["user_id"]
+        for r in await db().select("profiles", [("is_demo", "eq.false"), ("onboarding_status", "eq.done")], columns="user_id")
+    }
+    agents = await db().select("agents", [], columns="id,user_id,status,fleet_status")
+    changed = 0
+    for agent in agents:
+        if agent["user_id"] not in ready:
+            continue
+        try:
+            if not await ensure_required(agent):
+                continue
+        except Exception:  # noqa: BLE001 - one agent must not stop the rest
+            logger.exception("required trigger backfill failed for agent %s", agent["id"])
+            continue
+        changed += 1
+        if get_settings().fleet_mode and agent.get("fleet_status") == "provisioned":
+            from app.fleet import provision
+
+            try:
+                await provision.sync(str(agent["user_id"]))
+            except Exception:  # noqa: BLE001
+                logger.exception("fleet re-sync after required trigger failed for %s", agent["user_id"])
+    return changed
 
 
 async def register(trigger: dict[str, Any]) -> None:
@@ -166,7 +273,13 @@ async def register(trigger: dict[str, Any]) -> None:
     await db().update("triggers", values, [("id", eq(trigger["id"]))])
 
 
-async def set_enabled(trigger: dict[str, Any], enabled: bool) -> dict[str, Any]:
+class RequiredTriggerError(Exception):
+    """The compulsory trigger can't be switched off on its own."""
+
+
+async def set_enabled(trigger: dict[str, Any], enabled: bool, *, agent_paused: bool = False) -> dict[str, Any]:
+    if not enabled and is_required(trigger) and not agent_paused:
+        raise RequiredTriggerError("The geopolitics trigger is required on every agent. Pause the agent to stop all news.")
     if trigger.get("provider_strategy_id") and get_settings().newsliquid_ready:
         await newsliquid.set_enabled(trigger["provider_strategy_id"], enabled)
     status = trigger.get("provider_status")

@@ -16,6 +16,7 @@ from typing import Any
 from app.db import db, eq
 from app.fleet.intents import ensure_event
 from app.hedera import publisher, reasoning_sha256
+from app.newsliquid.payload import event_fields
 
 logger = logging.getLogger(__name__)
 
@@ -74,12 +75,33 @@ async def persist(event_id: str, body: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "run_id": row["run_id"], "event_id": event_id, "inserted": existing is None}
 
 
+def _news(run: dict[str, Any]) -> dict[str, Any]:
+    """The article behind the wake, out of the NewsLiquid frame the dispatcher put in event_details.raw."""
+    details = run.get("event_details") if isinstance(run.get("event_details"), dict) else {}
+    payload = details.get("payload") if isinstance(details.get("payload"), dict) else {}
+    raw = details.get("raw") if isinstance(details.get("raw"), dict) else payload.get("raw")
+    raw = raw if isinstance(raw, dict) else {}
+    fields = event_fields(raw) if raw else {}
+    url = fields.get("url") or details.get("source_url") or payload.get("source_url")
+    values: dict[str, Any] = {
+        "url": str(url)[:1000] if url else None,
+        "news_source": fields.get("news_source"),
+        "summary": fields.get("summary") if fields.get("summary") and fields.get("summary") != fields.get("headline") else None,
+        "raw": {k: raw.get(k) for k in ("id", "text", "summary", "url", "link", "createdAt", "newsType", "engineType", "strategy")
+                if raw.get(k) is not None} or None,
+    }
+    return {k: v for k, v in values.items() if v}
+
+
 async def _complete_research(event_id: str, run: dict[str, Any], slim: dict[str, Any]) -> None:
     agent = await db().one("agents", [("id", eq(run["agent_id"]))], columns="id,user_id")
     if not agent or str(agent["user_id"]) != str(run["user_id"]):
         return
     await ensure_event(event_id, user_id=run["user_id"], agent_id=run["agent_id"], trigger_id=run.get("trigger_id"),
                        headline=_headline(run))
+    news = _news(run)
+    if news:  # the card links the article it came from
+        await db().update("events", news, [("id", eq(event_id))])
     cards = await db().select("cards", [("event_id", eq(event_id)), ("source", "eq.fleet")])
     summary = str(run.get("reasoning_summary") or "")
     if not cards:

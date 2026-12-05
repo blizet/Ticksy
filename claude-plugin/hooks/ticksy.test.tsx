@@ -4,6 +4,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { TICKSY_API as API } from './endpoint'
 import { arrowOf, gridOf, moveFocus } from './nav'
+import { cardNews, plainQuote } from './format'
 
 const PANE = {
   plugin: 'ticksy',
@@ -23,7 +24,14 @@ const CARD = {
   id: 'c1',
   market: { title: 'Will Iran and Israel agree to a ceasefire by Dec 31?', outcome: 'Yes', end_date: null, url: 'https://polymarket.com/event/x' },
   prices: { agent_entry: 0.4, current: 0.41, target: 0.52, stop_loss: 0.33 },
-  event: { id: 'e1', headline: 'Talks moved to Cairo', url: 'https://example.com/news', source: 'Reuters', received_at: null },
+  event: {
+    id: 'e1',
+    headline: 'Talks moved to Cairo',
+    url: 'https://example.com/news',
+    source: 'Reuters',
+    trigger: 'Geopolitics – Conflict & Diplomacy Watch',
+    received_at: null,
+  },
   confidence: 0.78,
   quote: 'Both sides confirm.',
   saved: false,
@@ -255,10 +263,13 @@ test('the panel opens on the terminal\'s own background, and every action shows 
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const drawn = JSON.stringify(await ui.drawn())
-  for (const [key, hotkey] of [['tab:for_you', '1'], ['tab:agent', '4'], ['pass', 'p'], ['trade', 't'], ['edit', 'e'], ['why', 'r'], ['news', 'n'], ['exit', 'q']]) {
+  for (const [key, hotkey] of [['tab:for_you', '1'], ['tab:agent', '4'], ['pass', 'p'], ['trade', 't'], ['edit', 'e'], ['why', 'r'], ['exit', 'q']]) {
     expect(drawn).toContain(`"key":"${key}"`)
     expect(drawn).toContain(`"hotkey":"${hotkey}"`)
   }
+  // Only NewsLiquid wakes the agent: there is no way to feed it a headline.
+  expect(drawn).not.toContain('"key":"news"')
+  expect(drawn).not.toContain('Feed a headline')
   // The bottom line says how to drive it.
   expect(await ui.find({ type: 'Text', text: /Esc back to Claude/ })).toBeDefined()
   await ui.unmount()
@@ -370,7 +381,7 @@ test('↑ / ↓ move between the rows as drawn, onto the tab you\'re on at the t
     ['tab:for_you', 'tab:remix', 'tab:positions', 'tab:agent'],
     ['pass', 'trade'],
     ['edit', 'why', 'save'],
-    ['news', 'people', 'wallet', 'exit'],
+    ['exit'],
   ])
   const go = (from: string | undefined, arrow: 'left' | 'right' | 'up' | 'down') => moveFocus(grid, from, arrow, 1, 'tab:for_you')
 
@@ -378,12 +389,13 @@ test('↑ / ↓ move between the rows as drawn, onto the tab you\'re on at the t
   expect(go('tab:remix', 'down')).toBe('trade')
   expect(go('trade', 'right')).toBe('pass')
   expect(go('trade', 'down')).toBe('why')
-  expect(go('save', 'down')).toBe('wallet')
-  expect(go('exit', 'up')).toBe('save')
+  expect(go('save', 'down')).toBe('exit')
+  expect(go('why', 'down')).toBe('exit')
+  expect(go('exit', 'up')).toBe('edit')
   expect(go('trade', 'up')).toBe('tab:for_you')
   // Nothing above the top row or below the bottom one.
   expect(go('tab:remix', 'up')).toBeUndefined()
-  expect(go('wallet', 'down')).toBeUndefined()
+  expect(go('exit', 'down')).toBeUndefined()
   await ui.unmount()
 })
 
@@ -445,7 +457,7 @@ test('moving the focus onto a tab (Tab, a click) opens it; the plugin\'s own foc
   expect(calls).toContainEqual(expect.objectContaining({ method: 'GET', path: '/api/positions' }))
 
   // Past the tab row the tab stays as it was.
-  await move('news')
+  await move('exit')
   expect(await isOn(/^Positions/)).toBe(true)
   // A plugin moving the ring (autoFocus, $.ui.focus) is not the person choosing a tab.
   await move('tab:agent', { kind: 'plugin', name: 'ticksy' })
@@ -464,3 +476,64 @@ test('without raw keys (VS Code panel, mobile) there is no arrow-key bar, only t
     await ui.unmount()
   }
 })
+
+const AGENT = {
+  agent: { name: 'Desk', status: 'active', stake_usd: 10, max_stake_usd: 50 },
+  memory: { nodes: 3, edges: 1 },
+  triggers: [
+    { name: 'Geopolitics – Conflict & Diplomacy Watch', topic: 'Geopolitics', enabled: true, required: true, form: {} },
+    { name: 'Iran Strike Watch', topic: 'Iran', enabled: true, required: false, form: {} },
+  ],
+  events: [],
+}
+
+test('Find people sits on Remix and the wallet on the Agent tab, neither on For You', async ($, on) => {
+  const { start } = engine(on, true)
+  fakeApi(on, { ...READY, 'GET /api/agent': () => AGENT })
+  await start($)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ key: 'people' })).toBeUndefined()
+  expect(await ui.find({ key: 'wallet' })).toBeUndefined()
+  await ui.press({ key: 'tab:remix' })
+  expect(await ui.find({ key: 'people' })).toBeDefined()
+  expect(await ui.find({ key: 'wallet' })).toBeUndefined()
+  await ui.press({ key: 'tab:agent' })
+  expect(await ui.find({ key: 'wallet' })).toBeDefined()
+  expect(await ui.find({ key: 'people' })).toBeUndefined()
+  // The compulsory geopolitics trigger says so.
+  expect(await ui.find({ type: 'Text', text: /required/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Only these NewsLiquid triggers wake your agent/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the card opens with its news, linked, and the trigger that fired; a left-click on the link is no pass', async ($, on) => {
+  const { start } = engine(on, true)
+  const calls = fakeApi(on, READY)
+  await start($)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('NewsLiquid trigger: Geopolitics – Conflict & Diplomacy Watch')
+  expect(drawn).toContain('https://example.com/news')
+  expect(drawn).not.toContain('"text":"News:"') // no longer a line under the card
+  const swipes = () => calls.filter(c => c.path === '/api/cards/c1/swipe').length
+  await ui.pointer({ type: 'down', x: 4, y: 2, button: 'left', in: 'card' })
+  expect(swipes()).toBe(0)
+  await ui.pointer({ type: 'down', x: 4, y: 8, button: 'left', in: 'card' })
+  expect(swipes()).toBe(1)
+  await ui.unmount()
+
+  // Without a Client (VS Code's panel), the same news heads the card.
+  const plain = await $.ui.mount({ ...PANE, surface: 'vscode' })
+  expect(await plain.find({ type: 'Text', text: /NewsLiquid trigger: Geopolitics/ })).toBeDefined()
+  await plain.unmount()
+})
+
+test('the agent\'s quote drops its evidence tags; a card without a trigger names none', () => {
+  expect(plainQuote('Lisnard must win, including a runoff [ev-18].')).toBe('Lisnard must win, including a runoff.')
+  expect(plainQuote('Both sides confirm [ev-3] [e12]')).toBe('Both sides confirm')
+  expect(cardNews({ ...CARD, event: { headline: 'Strike reported', url: null } })).toEqual({ headline: 'Strike reported', url: null, via: null })
+  expect(cardNews({ ...CARD, event: null })).toBeNull()
+})
+
