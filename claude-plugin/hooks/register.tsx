@@ -28,6 +28,7 @@ import type {
 import { ApiError, call, errorText } from './api'
 import type { Account, Api } from './api'
 import * as F from './format'
+import { TICKSY_API } from './endpoint'
 import type { Line } from './format'
 
 type $ = EngineInterface
@@ -36,7 +37,6 @@ type Stacks = { for_you: Stack; remix: Stack }
 type LastPass = { card: Card; mode: Mode } | null
 
 const PANE = 'ticksy'
-const DEFAULT_API = 'http://127.0.0.1:5000'
 const MAX_TOPICS = 5
 const MAX_MARKETS = 10
 
@@ -115,8 +115,8 @@ const setClockNow = ($: $, change: (value: number) => number) => update($, clock
 // What one load of the module keeps outside $.state: settings and the pacing of polls.
 // register() fills it; a reload starts it over, which only resets the pacing.
 const rt = {
-  base: DEFAULT_API,
-  api: { base: DEFAULT_API } as Api,
+  base: TICKSY_API,
+  api: { base: TICKSY_API } as Api,
   autoOpen: true,
   closeWhenDone: false,
   last: { feed: 0, positions: 0, agent: 0, notes: 0, summary: 0, boot: 0, onboarding: 0, wallet: 0 },
@@ -170,7 +170,7 @@ async function loadAccount($: $): Promise<Account | null> {
     if (!home) return null
     const raw = await $.fs.read(`${home}/.conduence/config.json`)
     const cfg = JSON.parse(String(raw)) as { token?: string; user_id?: string; handle?: string; api?: string }
-    const cfgApi = (cfg.api || DEFAULT_API).replace(/\/+$/, '')
+    const cfgApi = (cfg.api || TICKSY_API).replace(/\/+$/, '')
     if (cfg.token && cfgApi === rt.base) {
       const account: Account = plain({ token: cfg.token, userId: cfg.user_id, handle: cfg.handle ?? null })
       await $.store.set(accountKey(), account)
@@ -902,7 +902,7 @@ async function switchTab($: $, to: Tab): Promise<void> {
 
 export const register: Register = (on, options) => {
   const opts = (options ?? {}) as Record<string, unknown>
-  rt.base = (typeof opts.apiUrl === 'string' && opts.apiUrl.trim() ? opts.apiUrl.trim() : DEFAULT_API).replace(/\/+$/, '')
+  rt.base = TICKSY_API
   rt.api = { base: rt.base }
   rt.autoOpen = opts.autoOpen !== false
   rt.closeWhenDone = opts.closeWhenDone === true

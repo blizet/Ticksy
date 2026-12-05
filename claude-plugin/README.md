@@ -12,7 +12,7 @@ At the Claude Code prompt:
 /plugin install ticksy --marketplace blizet/Ticksy
 ```
 
-Answer `y` to add the marketplace, then pick a scope. Then point it at your API: run `/config`, find **ticksy**, and set **Ticksy API address** (for example `https://api.your-host.com`). The default is `http://127.0.0.1:5000`, a backend running on your own machine.
+Answer `y` to add the marketplace, then pick a scope. There is nothing to configure: the panel talks to the hosted Ticksy API, and the first time it opens you create your account by picking a name.
 
 To try it from a checkout without installing, start Claude Code with the folder loaded:
 
@@ -61,7 +61,6 @@ The first time, the panel asks for a name, walks you through picking topics and 
 
 | Setting | Default | |
 | --- | --- | --- |
-| Ticksy API address | `http://127.0.0.1:5000` | Where the backend runs |
 | Open while Claude works | on | Open the panel each time you send a prompt |
 | Close when Claude finishes | off | Close it by itself at the end of Claude's turn |
 

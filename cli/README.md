@@ -6,10 +6,10 @@
 
 ```bash
 pip install -e ./cli            # or: pipx install -e ./cli
-conduence                       # starts the local API if it isn't running
+conduence
 ```
 
-The first run asks for a display name. It saves this terminal's token in `~/.conduence/config.json`. Then it takes you through onboarding:
+There is nothing to configure: every install talks to the hosted Ticksy API, and you join by creating an account. The first run asks for a display name. It saves this terminal's token in `~/.conduence/config.json`. Then it takes you through onboarding:
 
 1. **Categories.** Pick broad areas; sports and esports aren't offered.
 2. **Topics and markets.** Up to 5 topics (🏷) become news triggers, and up to 10 markets (📈) go on a watchlist. Press `d` to drill into a topic.
@@ -45,7 +45,7 @@ When Claude Code starts working, Conduence opens beside it in a split pane (insi
 
 ```bash
 conduence status            # one line: open positions, P&L, cards waiting (for prompts and status bars)
-conduence server stop       # stop the API that conduence started (log: conduence server log)
 conduence logout
-conduence --api https://your-host   # or CONDUENCE_API=...
 ```
+
+For backend development only: `conduence --api http://127.0.0.1:5000` (or `CONDUENCE_API=...`) points the app at a local API, which it then starts for you.

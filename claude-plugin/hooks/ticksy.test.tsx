@@ -2,8 +2,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-
-const API = 'http://127.0.0.1:5000'
+import { TICKSY_API as API } from './endpoint'
 
 const PANE = {
   plugin: 'ticksy',

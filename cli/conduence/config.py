@@ -13,7 +13,8 @@ AGENT_STATE = HOME / "code_agent.json"
 HEARTBEAT = HOME / "tui.heartbeat"
 BACKEND_LOG = HOME / "backend.log"
 BACKEND_PID = HOME / "backend.pid"
-DEFAULT_API = "http://127.0.0.1:5000"
+# The Ticksy API every install uses. People create an account on it; nobody configures it.
+DEFAULT_API = "https://conduence-api.xh10jb5s0mn06.us-east-1.cs.amazonlightsail.com"
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -46,7 +47,9 @@ def save(**values: Any) -> dict[str, Any]:
 
 
 def api_url() -> str:
-    return (os.getenv("CONDUENCE_API") or load().get("api") or DEFAULT_API).rstrip("/")
+    # CONDUENCE_API (or --api) is a developer override; a saved address is ignored so every
+    # install lands on the hosted backend.
+    return (os.getenv("CONDUENCE_API") or DEFAULT_API).rstrip("/")
 
 
 def logout() -> None:
