@@ -929,6 +929,10 @@ async function switchTab($: $, to: Tab): Promise<void> {
 }
 
 const TAB_KEYS: Record<string, Tab> = { '1': 'for_you', '2': 'remix', '3': 'positions', '4': 'agent' }
+const TABS = Object.values(TAB_KEYS)
+
+/** The tab a tab button's key (`tab:remix`) opens; undefined for any other element. */
+const tabOf = (element: string | undefined): Tab | undefined => TABS.find(t => element === `tab:${t}`)
 
 /**
  * A key from the arrow-key bar (hooks/keys.tsx), which holds the keyboard after a click:
@@ -1052,6 +1056,20 @@ export const register: Register = (on, options) => {
       if ((await read($, claude)).state === 'needs-you') await setClaude($, c => ({ ...c, state: 'working' }))
     } catch {
       // The panel's banner only.
+    }
+    return out
+  }).catch(($, e, next) => next(e))
+
+  // A tab opens as soon as the person moves the focus onto it, so walking the tab row
+  // switches tabs. Claude Code binds no ← / → in a panel; with the keybinding in the README
+  // they walk the focus like Tab and Shift+Tab, and move between the tabs.
+  on('ui.focus', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    const out = await next(e)
+    try {
+      const to = e.origin.kind === 'person' && out.deny === undefined ? tabOf(e.element) : undefined
+      if (to && to !== (await read($, tab))) await switchTab($, to)
+    } catch {
+      // The tab only; the focus has already moved.
     }
     return out
   }).catch(($, e, next) => next(e))

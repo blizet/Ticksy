@@ -36,13 +36,27 @@ Every action shows its key beside it (`p: ← Pass`). Press the key or click the
 | `n` | Give your agent a headline |
 | `f` / `w` | Find people to follow (fills Remix) / open your wallet |
 | `1`–`4` | For You · Remix · Positions · Agent |
+| `←` / `→` | Move between those tabs (needs the keybinding below) |
 | `a` | Pause or resume your agent (Agent tab) |
 | `q` | Close the panel |
 | `Esc` | Give the keys back to the prompt (the panel stays open) |
 
 Keys work once you click the panel; clicks work any time.
 
-**Arrow keys.** Inside a panel, Claude Code keeps the arrow keys for moving between buttons. To swipe with them, click the **⌨ Arrow keys** bar under the card once: then `←` passes, `→` trades, Enter places the order on the quote screen, and the letter keys above keep working. `Esc` hands the keys back. The bar shows in the terminal and the desktop app, which report raw keys to it.
+**Arrow keys between tabs.** A tab opens as soon as the focus lands on it. Claude Code binds no `←` / `→` inside a panel, and a plugin can't bind keys, so add this to `~/.claude/keybindings.json` (merge it into the `bindings` list if the file already exists):
+
+```json
+{
+  "$schema": "https://www.schemastore.org/claude-code-keybindings.json",
+  "bindings": [
+    { "context": "Pane", "bindings": { "left": "abovePrompt:previous", "right": "abovePrompt:next" } }
+  ]
+}
+```
+
+Then `←` / `→` step through the panel's buttons as `Shift+Tab` / `Tab` do: across the tab row they switch tabs, and past it they reach the actions below. `↑` / `↓` keep their own behaviour. The binding applies to every plugin's panel. Typing in a field is unaffected, and once you click the arrow-key bar, `←` / `→` go to the bar instead.
+
+**Arrow keys on the card.** Inside a panel, Claude Code keeps the arrow keys for moving between buttons. To swipe with them, click the **⌨ Arrow keys** bar under the card once: then `←` passes, `→` trades, Enter places the order on the quote screen, and the letter keys above keep working. `Esc` hands the keys back. The bar shows in the terminal and the desktop app, which report raw keys to it.
 
 The top of the panel shows what Claude is doing:
 

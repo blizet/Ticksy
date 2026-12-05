@@ -291,6 +291,36 @@ test('after a click on the arrow-key bar, ← passes, → quotes and Enter place
   await ui.unmount()
 })
 
+test('moving the focus onto a tab (← / →, Tab) opens it; the plugin\'s own focus does not', async ($, on) => {
+  const { start } = engine(on, true)
+  const calls = fakeApi(on, READY)
+  // The engine beneath: the ring lands wherever it is sent.
+  on('ui.focus', { plugin: '*' }, () => ({}))
+  await start($)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // The tab you're on is drawn underlined.
+  const isOn = async (label: RegExp) => (await ui.find({ type: 'Text', text: label }))?.props.underline === true
+  expect(await isOn(/^For You/)).toBe(true)
+
+  const move = (element: string, origin: { kind: 'person' } | { kind: 'plugin'; name: string } = { kind: 'person' }) =>
+    $.ui.focus({ component: 'Pane', requestId: 'ticksy', plugin: 'ticksy', element, origin })
+
+  await move('tab:remix')
+  expect(await isOn(/^Remix/)).toBe(true)
+  await move('tab:positions')
+  expect(await isOn(/^Positions/)).toBe(true)
+  expect(calls).toContainEqual(expect.objectContaining({ method: 'GET', path: '/api/positions' }))
+
+  // Past the tab row the tab stays as it was.
+  await move('news')
+  expect(await isOn(/^Positions/)).toBe(true)
+  // A plugin moving the ring (autoFocus, $.ui.focus) is not the person choosing a tab.
+  await move('tab:agent', { kind: 'plugin', name: 'ticksy' })
+  expect(await isOn(/^Positions/)).toBe(true)
+  await ui.unmount()
+})
+
 test('without raw keys (VS Code panel, mobile) there is no arrow-key bar, only the buttons', async ($, on) => {
   const { start } = engine(on, true)
   fakeApi(on, READY)
