@@ -29,6 +29,7 @@ import { ApiError, call, errorText } from './api'
 import type { Account, Api } from './api'
 import * as F from './format'
 import { TICKSY_API } from './endpoint'
+import { arrowOf, gridOf, moveFocus } from './nav'
 import type { Line } from './format'
 
 type $ = EngineInterface
@@ -130,6 +131,8 @@ const rt = {
   ticker: null as Timer | null,
   quoteTimer: null as Timer | null,
   fullscreen: null as boolean | null,
+  grid: [] as string[][], // the panel's buttons and fields as last drawn, row by row (arrow keys)
+  ring: undefined as string | undefined, // the element the panel's focus is on, as last moved
 }
 
 const accountKey = () => `account:${rt.base}`
@@ -1060,18 +1063,37 @@ export const register: Register = (on, options) => {
     return out
   }).catch(($, e, next) => next(e))
 
-  // A tab opens as soon as the person moves the focus onto it, so walking the tab row
-  // switches tabs. Claude Code binds no ← / → in a panel; with the keybinding in the README
-  // they walk the focus like Tab and Shift+Tab, and move between the tabs.
+  // Where the focus is, for the arrow keys below. A tab also opens as soon as the person
+  // moves the focus onto it (Tab, a click), as it does under ← / →.
   on('ui.focus', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
     const out = await next(e)
     try {
-      const to = e.origin.kind === 'person' && out.deny === undefined ? tabOf(e.element) : undefined
+      if (out.deny !== undefined) return out
+      rt.ring = e.element
+      const to = e.origin.kind === 'person' ? tabOf(e.element) : undefined
       if (to && to !== (await read($, tab))) await switchTab($, to)
     } catch {
       // The tab only; the focus has already moved.
     }
     return out
+  }).catch(($, e, next) => next(e))
+
+  // The arrow keys, which the keybinding in the README puts on the scroll keys (why: the
+  // top of nav.ts): the panel stays put and the focus moves. The wheel still scrolls,
+  // and ↑ / ↓ with nowhere to go page through a long panel instead.
+  on('ui.scroll', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    const key = e.origin.kind === 'person' && e.pointer === undefined ? arrowOf(e) : undefined
+    if (!key) return next(e)
+    const t = await read($, tab)
+    const target = moveFocus(rt.grid, rt.ring, key.arrow, key.times, `tab:${t}`)
+    const along = key.arrow === 'left' || key.arrow === 'right'
+    if (target === undefined) return along ? {} : next(e)
+    // Kept even if the move is refused, so the next press goes on from here.
+    rt.ring = target
+    await $.ui.focus({ requestId: PANE, key: target }).catch(() => undefined)
+    const to = along ? tabOf(target) : undefined
+    if (to && to !== t) await switchTab($, to)
+    return {}
   }).catch(($, e, next) => next(e))
 
   // The card's surface module: a left or right click, or ← / → once it has the keys.
@@ -1099,6 +1121,8 @@ export const register: Register = (on, options) => {
     const el: El = $.ui.resolve(e)
     const { Box, Text, Button, Input, Link, Markdown } = el
     if (e.viewport?.isFullscreen !== undefined) rt.fullscreen = e.viewport.isFullscreen
+    // Without the keys the panel's focus is gone; the next arrow starts on the tab you're on.
+    if (!e.props.isFocused) rt.ring = undefined
     const now = Math.max(await read($, clockNow), await $.clock.now())
 
     const ph = await read($, phase)
@@ -1225,17 +1249,22 @@ export const register: Register = (on, options) => {
 
     // No borders or rules: sections are set apart by space alone, so the panel reads as
     // part of the terminal rather than a box beside it.
-    const frame = (...body: RenderChildren[]) => (
-      <Box flexDirection="column" paddingX={1}>
-        {titleLine}
-        {banner ? <Box marginTop={1}>{banner}</Box> : null}
-        {flashLine ? <Box marginTop={1}>{flashLine}</Box> : null}
-        <Box flexDirection="column" marginTop={1}>
-          {body}
+    // Every screen is drawn through here, so this is where the arrow keys learn its rows.
+    const frame = (...body: RenderChildren[]) => {
+      const tree = (
+        <Box flexDirection="column" paddingX={1}>
+          {titleLine}
+          {banner ? <Box marginTop={1}>{banner}</Box> : null}
+          {flashLine ? <Box marginTop={1}>{flashLine}</Box> : null}
+          <Box flexDirection="column" marginTop={1}>
+            {body}
+          </Box>
+          <Box marginTop={1}>{hint}</Box>
         </Box>
-        <Box marginTop={1}>{hint}</Box>
-      </Box>
-    )
+      )
+      rt.grid = gridOf(tree)
+      return tree
+    }
 
     // -- before the stack: connecting, offline, name, onboarding, funding
     if (ph.step === 'boot') return frame(<Text dimColor>Connecting to Ticksy at {rt.base}…</Text>)

@@ -36,25 +36,34 @@ Every action shows its key beside it (`p: ← Pass`). Press the key or click the
 | `n` | Give your agent a headline |
 | `f` / `w` | Find people to follow (fills Remix) / open your wallet |
 | `1`–`4` | For You · Remix · Positions · Agent |
-| `←` / `→` | Move between those tabs (needs the keybinding below) |
+| `←` / `→` · `↑` / `↓` | Move along a row (round past the ends) · between rows (needs the keybinding below) |
 | `a` | Pause or resume your agent (Agent tab) |
 | `q` | Close the panel |
 | `Esc` | Give the keys back to the prompt (the panel stays open) |
 
 Keys work once you click the panel; clicks work any time.
 
-**Arrow keys between tabs.** A tab opens as soon as the focus lands on it. Claude Code binds no `←` / `→` inside a panel, and a plugin can't bind keys, so add this to `~/.claude/keybindings.json` (merge it into the `bindings` list if the file already exists):
+**Arrow keys.** `←` / `→` move along a row and come round at the ends (Agent → For You); on the tab row they switch tabs. `↑` / `↓` move to the row above or below: from the tabs, `↑` reaches **Back to Claude** / **Keep playing** when Claude is done, and coming back up onto the tabs lands on the tab you're on.
+
+Claude Code moves a panel's focus in one line and doesn't tell a plugin which key moved it, and a plugin can't bind keys. So the arrows go on the panel's scroll keys, which Ticksy reads (each has its own size of step) and turns into moves. Add this to `~/.claude/keybindings.json` (merge it into the `bindings` list if the file already exists):
 
 ```json
 {
   "$schema": "https://www.schemastore.org/claude-code-keybindings.json",
   "bindings": [
-    { "context": "Pane", "bindings": { "left": "abovePrompt:previous", "right": "abovePrompt:next" } }
+    { "context": "Pane", "bindings": { "left": "pane:top", "right": "pane:bottom", "up": "pane:pageUp", "down": "pane:pageDown" } }
   ]
 }
 ```
 
-Then `←` / `→` step through the panel's buttons as `Shift+Tab` / `Tab` do: across the tab row they switch tabs, and past it they reach the actions below. `↑` / `↓` keep their own behaviour. The binding applies to every plugin's panel. Typing in a field is unaffected, and once you click the arrow-key bar, `←` / `→` go to the bar instead.
+What that changes:
+
+- The binding applies to every plugin's panel. In a panel other than Ticksy's, the arrows page and jump to the top and bottom.
+- In Ticksy's panel, PgUp, PgDn, Home and End move like `↑`, `↓`, `←` and `→`. With nowhere to go up or down, `↑` / `↓` page through a long panel instead. The mouse wheel scrolls as before.
+- In an inline panel (Claude Code not in fullscreen) whose content fits, `↑` / `↓` act like `←` / `→`. The two steps are the same size there, so Ticksy can't tell them apart.
+- Typing in a field is unaffected. Once you click the arrow-key bar, the arrows go to the bar.
+
+Tab and Shift+Tab still walk every button in order, and a tab also opens when Tab or a click puts the focus on it.
 
 **Arrow keys on the card.** Inside a panel, Claude Code keeps the arrow keys for moving between buttons. To swipe with them, click the **⌨ Arrow keys** bar under the card once: then `←` passes, `→` trades, Enter places the order on the quote screen, and the letter keys above keep working. `Esc` hands the keys back. The bar shows in the terminal and the desktop app, which report raw keys to it.
 
@@ -105,6 +114,7 @@ claude plugin test claude-plugin       # runs hooks/ticksy.test.tsx against a fa
 | `hooks/card.tsx` | The card, drawn where the surface reports clicks and keys |
 | `hooks/api.ts` | The API client |
 | `hooks/format.ts` | Prices, times and the card's lines (ported from `cli/conduence/fmt.py` and `card.py`) |
+| `hooks/nav.ts` | The arrow keys: the panel's rows of buttons, and where each arrow moves the focus |
 | `types/index.d.ts` | The state the panel keeps for the session |
 
 Bump `version` in `plugin.json` when you ship a change, so installed copies pick it up with `claude plugin update ticksy`.

@@ -3,6 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { TICKSY_API as API } from './endpoint'
+import { arrowOf, gridOf, moveFocus } from './nav'
 
 const PANE = {
   plugin: 'ticksy',
@@ -291,7 +292,138 @@ test('after a click on the arrow-key bar, ← passes, → quotes and Enter place
   await ui.unmount()
 })
 
-test('moving the focus onto a tab (← / →, Tab) opens it; the plugin\'s own focus does not', async ($, on) => {
+/**
+ * The arrow keys as the README's keybinding sends them: ← / → as Home / End (by ∓contentRows),
+ * ↑ / ↓ as PgUp / PgDn (by ∓bodyRows), in a docked panel 40 rows tall with a drawing of 20.
+ * The test kit has no focus to move, so a test reads where the focus would go off the
+ * drawing (gridOf, moveFocus) and what the panel does with it (the tab, a scroll let through).
+ */
+function arrows($: Engine, on: On) {
+  const scrolled: number[] = []
+  on('ui.scroll', (_$, e) => {
+    scrolled.push(e.by)
+    return {}
+  })
+  const scroll = (by: number, extra: object = {}) =>
+    $.ui.scroll({ component: 'Pane', requestId: 'ticksy', offset: 0, by, bodyRows: 40, contentRows: 20, origin: { kind: 'person' }, ...extra })
+  const press = (arrow: 'left' | 'right' | 'up' | 'down') => scroll({ left: -20, right: 20, up: -40, down: 40 }[arrow])
+  return { scrolled, scroll, press }
+}
+
+const FOCUSED = { ...PANE, props: { ...PANE.props, isFocused: true } }
+
+test('the arrow keys are told apart by the size of their step', () => {
+  const size = { bodyRows: 40, contentRows: 20 }
+  expect(arrowOf({ ...size, by: 20 })).toEqual({ arrow: 'right', times: 1 })
+  expect(arrowOf({ ...size, by: -20 })).toEqual({ arrow: 'left', times: 1 })
+  expect(arrowOf({ ...size, by: 40 })).toEqual({ arrow: 'down', times: 1 })
+  expect(arrowOf({ ...size, by: -40 })).toEqual({ arrow: 'up', times: 1 })
+  // Presses that came while the last was handled arrive summed.
+  expect(arrowOf({ ...size, by: 60 })).toEqual({ arrow: 'right', times: 3 })
+  // One row (↑ / ↓ without the keybinding) is not an arrow of ours.
+  expect(arrowOf({ ...size, by: -1 })).toBeUndefined()
+  // An inline panel whose rows all fit: the sizes match, and ← / → win.
+  expect(arrowOf({ bodyRows: 12, contentRows: 12, by: -12 })).toEqual({ arrow: 'left', times: 1 })
+})
+
+test('← / → switch tabs along the tab row and come round at the ends', async ($, on) => {
+  const { start } = engine(on, true)
+  fakeApi(on, { ...READY, 'GET /api/agent': () => ({ agent: { name: 'Scout', status: 'active' }, triggers: [], events: [] }) })
+  const { scrolled, press } = arrows($, on)
+  await start($)
+
+  const ui = await $.ui.mount({ ...FOCUSED, surface: 'terminal' })
+  const on_ = async () => {
+    for (const [label, name] of [[/^For You/, 'For You'], [/^Remix/, 'Remix'], [/^Positions/, 'Positions'], [/^Agent/, 'Agent']] as const) {
+      if ((await ui.find({ type: 'Text', text: label }))?.props.underline === true) return name
+    }
+    return undefined
+  }
+
+  // With no focus yet, the first arrow lands on the tab you're on.
+  await press('right')
+  expect(await on_()).toBe('For You')
+  const seen: (string | undefined)[] = []
+  for (let i = 0; i < 4; i++) {
+    await press('right')
+    seen.push(await on_())
+  }
+  // After Agent comes For You again, and the other way round.
+  expect(seen).toEqual(['Remix', 'Positions', 'Agent', 'For You'])
+  await press('left')
+  expect(await on_()).toBe('Agent')
+  await press('left')
+  expect(await on_()).toBe('Positions')
+  // The panel itself never scrolled.
+  expect(scrolled).toEqual([])
+  await ui.unmount()
+})
+
+test('↑ / ↓ move between the rows as drawn, onto the tab you\'re on at the top', async ($, on) => {
+  const { start } = engine(on, true)
+  fakeApi(on, READY)
+  await start($)
+
+  const ui = await $.ui.mount({ ...FOCUSED, surface: 'terminal' })
+  const grid = gridOf(await ui.drawn())
+  expect(grid).toEqual([
+    ['tab:for_you', 'tab:remix', 'tab:positions', 'tab:agent'],
+    ['pass', 'trade'],
+    ['edit', 'why', 'save'],
+    ['news', 'people', 'wallet', 'exit'],
+  ])
+  const go = (from: string | undefined, arrow: 'left' | 'right' | 'up' | 'down') => moveFocus(grid, from, arrow, 1, 'tab:for_you')
+
+  expect(go(undefined, 'down')).toBe('tab:for_you')
+  expect(go('tab:remix', 'down')).toBe('trade')
+  expect(go('trade', 'right')).toBe('pass')
+  expect(go('trade', 'down')).toBe('why')
+  expect(go('save', 'down')).toBe('wallet')
+  expect(go('exit', 'up')).toBe('save')
+  expect(go('trade', 'up')).toBe('tab:for_you')
+  // Nothing above the top row or below the bottom one.
+  expect(go('tab:remix', 'up')).toBeUndefined()
+  expect(go('wallet', 'down')).toBeUndefined()
+  await ui.unmount()
+})
+
+test('↑ with nowhere to go pages the panel; the wheel and one-row ↑ / ↓ scroll as ever', async ($, on) => {
+  const { start } = engine(on, true)
+  fakeApi(on, READY)
+  const { scrolled, scroll, press } = arrows($, on)
+  await start($)
+
+  const ui = await $.ui.mount({ ...FOCUSED, surface: 'terminal' })
+  await press('right') // onto For You, in the top row
+  await press('up')
+  expect(scrolled).toEqual([-40])
+  await scroll(3, { pointer: { column: 4, row: 6 } })
+  await scroll(-1)
+  expect(scrolled).toEqual([-40, 3, -1])
+  await ui.unmount()
+})
+
+test('with Claude done, ↑ from the tabs reaches Back to Claude and Keep playing', async ($, on) => {
+  const { start } = engine(on, true)
+  fakeApi(on, READY)
+  on('turn.start', (_$, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: 'All done.' }))
+  await start($)
+  await $.turn.start({ text: 'fix the failing test', turnId: 't1' })
+  await $.turn.complete({ answer: 'All done.', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' })
+
+  const ui = await $.ui.mount({ ...FOCUSED, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /Claude finished/ })).toBeDefined()
+  const grid = gridOf(await ui.drawn())
+  expect(grid[0]).toEqual(['back', 'keep'])
+  expect(moveFocus(grid, 'tab:for_you', 'up', 1, 'tab:for_you')).toBe('back')
+  expect(moveFocus(grid, 'back', 'right', 1, 'tab:for_you')).toBe('keep')
+  expect(moveFocus(grid, 'keep', 'right', 1, 'tab:for_you')).toBe('back')
+  expect(moveFocus(grid, 'keep', 'down', 1, 'tab:for_you')).toBe('tab:for_you')
+  await ui.unmount()
+})
+
+test('moving the focus onto a tab (Tab, a click) opens it; the plugin\'s own focus does not', async ($, on) => {
   const { start } = engine(on, true)
   const calls = fakeApi(on, READY)
   // The engine beneath: the ring lands wherever it is sent.
