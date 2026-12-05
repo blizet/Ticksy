@@ -41,6 +41,9 @@ function detailOf(data: unknown, status: number): string {
   return `Request failed (${status})`
 }
 
+/** No request may hold the panel longer than this; the panel shows the failure and retries. */
+export const REQUEST_TIMEOUT_MS = 15_000
+
 export async function call<T = unknown>(
   $: EngineInterface,
   api: Api,
@@ -58,6 +61,7 @@ export async function call<T = unknown>(
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      timeoutMs: REQUEST_TIMEOUT_MS,
     })
   } catch {
     throw new ApiError(`Can't reach the Ticksy API at ${api.base}.`)

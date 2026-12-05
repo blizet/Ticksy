@@ -38,6 +38,7 @@ type LastPass = { card: Card; mode: Mode } | null
 
 const PANE = 'ticksy'
 const MAX_TOPICS = 5
+const BOOT_STALE_MS = 20_000
 const MAX_MARKETS = 10
 
 const EMPTY_STACK: Stack = { cards: [], loaded: false, pending: [], following: 0 }
@@ -121,6 +122,7 @@ const rt = {
   closeWhenDone: false,
   last: { feed: 0, positions: 0, agent: 0, notes: 0, summary: 0, boot: 0, onboarding: 0, wallet: 0 },
   busy: new Set<string>(),
+  bootRun: 0, // the boot that owns the phase; an older, replaced one writes nothing
   gone: new Set<string>(), // cards swiped here, kept out of a refresh that raced the swipe
   seenNotes: null as Set<string> | null,
   ticker: null as Timer | null,
@@ -182,9 +184,26 @@ async function loadAccount($: $): Promise<Account | null> {
   return null
 }
 
-async function boot($: $): Promise<void> {
+/**
+ * Connect, then route to name, onboarding, funding or the stack. Any failure ends on
+ * the offline screen with its reason (never a silent "Connecting…"), and a boot that is
+ * still running after BOOT_STALE_MS can be replaced by a fresh one (see tick).
+ */
+async function boot($: $, force = false): Promise<void> {
+  if (force) rt.busy.delete('boot')
   await job('boot', async () => {
+    const run = (rt.bootRun += 1)
     rt.last.boot = await $.clock.now()
+    try {
+      await bootOnce($, run)
+    } catch (err) {
+      if (run === rt.bootRun) await setPhase($, () => ({ step: 'offline', message: `Could not start Ticksy: ${errorText(err)}` }))
+    }
+  })
+}
+
+async function bootOnce($: $, run: number): Promise<void> {
+  {
     await setPhase($, () => ({ step: 'boot' }))
     let cfg: { missing_keys?: string[] }
     try {
@@ -193,6 +212,7 @@ async function boot($: $): Promise<void> {
       await setPhase($, () => ({ step: 'offline', message: errorText(err) }))
       return
     }
+    if (run !== rt.bootRun) return // a newer boot replaced this one
     const missing = (cfg.missing_keys ?? []).filter(k => k.startsWith('SUPABASE'))
     if (missing.length) {
       await setPhase($, () => ({ step: 'offline', message: `The Ticksy API at ${rt.base} has no database yet (${missing.join(', ')}).` }))
@@ -206,7 +226,7 @@ async function boot($: $): Promise<void> {
     }
     rt.api.token = account.token
     await enter($)
-  })
+  }
 }
 
 /** With a token in hand: find where this account is and go there. */
@@ -875,6 +895,11 @@ async function tick($: $): Promise<void> {
     if (open && now - rt.last.boot > 15_000) void boot($)
     return
   }
+  // Still "Connecting…" long after the last boot began: something hung; start over.
+  if (ph.step === 'boot') {
+    if (now - rt.last.boot > BOOT_STALE_MS) void boot($, true)
+    return
+  }
   if (ph.step === 'onboarding') {
     const ob = await read($, onboarding)
     if (ob.stage === 'building' && now - rt.last.onboarding >= 2_000) void job('onboarding', () => pollOnboarding($))
@@ -935,7 +960,7 @@ export const register: Register = (on, options) => {
       return { text: 'Logged out of Ticksy on this machine.', isTextDisplayOnly: true }
     }
     const ph = await read($, phase)
-    if (ph.step === 'offline') void boot($)
+    if (ph.step === 'offline' || ph.step === 'boot') void boot($, true)
     await $.ui.open({ id: PANE, title: 'Ticksy', focus: true })
     return { text: 'Ticksy is open. Esc gives the keys back to the prompt.', isTextDisplayOnly: true }
   })
@@ -1085,9 +1110,9 @@ export const register: Register = (on, options) => {
     if (ph.step === 'offline') {
       return frame(
         <Text color="error">{ph.message ?? `Can't reach the Ticksy API at ${rt.base}.`}</Text>,
-        <Text dimColor>Start the backend, or set its address in /config under ticksy.</Text>,
+        <Text dimColor>Check your connection. Ticksy tries again by itself every 15 s, or press Retry.</Text>,
         <Box flexDirection="row" columnGap={1}>
-          <Button key="retry" hotkey="r" variant="primary" label="Retry" onPress={() => void boot($)} />
+          <Button key="retry" hotkey="r" variant="primary" label="Retry" onPress={() => void boot($, true)} />
           {exitButton}
         </Box>,
       )

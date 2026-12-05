@@ -121,6 +121,25 @@ test('without a reachable API the panel says so and offers a retry', async ($, o
   }
 })
 
+test('a first request that never answers does not leave the panel on Connecting', async ($, on) => {
+  const { clock, start } = engine(on, false)
+  let configCalls = 0
+  on('http.fetch', (_$, e) => {
+    if (new URL(e.url).pathname !== '/api/config') return { value: { status: 404, ok: false, headers: {}, text: '' } }
+    configCalls += 1
+    if (configCalls === 1) return new Promise(() => {}) // the first one hangs for good
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ missing_keys: [] }) } }
+  })
+  await start($)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /Connecting to Ticksy/ }))).toBeDefined()
+  await clock.advance(25_000)
+  expect(configCalls).toBe(2)
+  expect(await ui.find({ key: 'name' })).toBeDefined()
+  await ui.unmount()
+})
+
 test('a new person is asked for a name, and the account is created', async ($, on) => {
   const { start } = engine(on, false)
   const calls = fakeApi(on, {
