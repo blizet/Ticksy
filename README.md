@@ -42,6 +42,16 @@ Everyone can recommend when to enter a market, and our agent does too. But the w
 
 The card stack is **LIFO**: the newest event's markets always sit on top, because fresh events carry the best prices. If you are mid-way through resolving another event's markets, finish those first, then the latest ones appear. The stack auto-refreshes.
 
+## Swipe while Claude works
+
+Ticksy also runs as a panel inside Claude Code. It opens beside the chat when you send Claude a prompt, and tells you when Claude finishes or needs your approval:
+
+```
+/plugin install ticksy --marketplace blizet/Ticksy
+```
+
+See [`claude-plugin/README.md`](claude-plugin/README.md).
+
 ## Planned stack
 
 - **Frontend:** Next.js (mobile-first web app)
