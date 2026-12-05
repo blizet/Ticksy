@@ -835,7 +835,7 @@ class StackPane(Vertical):
             if self.cards and self.cards[0]["id"] == top["id"]:
                 self.cards.pop(0)
             self.paint()
-            self.notify(f"✓ {position.get('status', 'open').title()}: {top['market']['outcome']} on {top['market']['title'][:50]}", timeout=6)
+            self.notify(f"✓ {position.get('status', 'open').title()}: {top['market']['outcome']} on {top['market']['title'][:50]}\n🧠 Your agent is learning from this trade…", timeout=6)
             self.app.refresh_banner()
 
         self.app.push_screen(QuoteModal(self.client, top, self.mode, self.custom.get(top["id"], {})), done)
@@ -991,7 +991,11 @@ class AgentPane(VerticalScroll):
         out.append("● active" if active else "❚❚ paused", style="green" if active else "yellow")
         out.append(f"   stake ${a.get('stake_usd')} · max ${a.get('max_stake_usd')} · memory {data['memory']['nodes']} nodes / {data['memory']['edges']} links\n", style="dim")
         if a.get("thesis"):
-            out.append(f"\n{a['thesis']}\n", style="italic")
+            out.append("\nThesis  ", style="bold cyan")
+            out.append(f"{a['thesis']}\n", style="italic")
+        if a.get("preferences"):
+            out.append("\nWhat it learned from your trades\n", style="bold cyan")
+            out.append(f"{a['preferences']}\n")
         out.append("\nNews triggers\n", style="bold cyan")
         for t in data.get("triggers") or []:
             out.append(f"  {'●' if t.get('enabled') else '○'} {t.get('name')}", style="" if t.get("enabled") else "dim")
@@ -1057,7 +1061,27 @@ class MainScreen(Screen[None]):
                 yield AgentPane(self.client)
         yield Footer()
 
+    _seen_notes: set[str] | None = None
+
+    @work(exclusive=True, group="notes")
+    async def poll_notes(self) -> None:
+        """Toast what the agent learned from your right swipes."""
+        try:
+            notes = (await self.client.notifications()).get("notifications") or []
+        except ApiError:
+            return
+        learned = [n for n in notes if n.get("kind") == "learned"]
+        if self._seen_notes is None:
+            self._seen_notes = {n["id"] for n in learned}
+            return
+        for n in reversed(learned):
+            if n["id"] not in self._seen_notes:
+                self._seen_notes.add(n["id"])
+                self.notify(f"🧠 {n.get('title')}", title="Your agent learned", timeout=10)
+
     def on_mount(self) -> None:
+        self.poll_notes()
+        self.set_interval(8, self.poll_notes)
         stake = float((self.me.get("agent") or {}).get("stake_usd") or self.me.get("features", {}).get("default_stake_usd") or 10)
         for pane in self.query(StackPane):
             pane.default_stake = stake
