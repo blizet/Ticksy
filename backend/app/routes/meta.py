@@ -30,6 +30,8 @@ def features() -> dict[str, Any]:
         "max_stake_usd": s.max_stake_usd,
         "default_stake_usd": s.default_stake_usd,
         "simulate": s.enable_simulate,
+        "workers": "fleet" if s.fleet_mode else "local",
+        "zep": s.zep_ready,
     }
 
 

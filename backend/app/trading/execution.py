@@ -80,6 +80,13 @@ async def confirm_quote(user_id: str, quote_id: str) -> dict[str, Any]:
         "stop_loss": quote["stop_loss"],
         "time_limit_hours": quote["time_limit_hours"],
         "status": "pending",
+        "agent_id": card.get("agent_id"),
+        # A worker-suggested card keeps the id its entry minted, so the book worker's
+        # later exits and adjustments name this position.
+        "worker_position_id": card.get("worker_position_id"),
+        "entry_thesis": card.get("rationale"),
+        "current_thesis": card.get("rationale"),
+        "current_conviction": card.get("confidence"),
     }
     position = (await db().insert("positions", position_row))[0]
     try:
@@ -174,7 +181,24 @@ async def mark_open(position: dict[str, Any], *, shares: float, avg_price: float
         f"SL {float(position['stop_loss']) * 100:.0f}¢ · {position['time_limit_hours']}h limit.",
         {"position_id": position["id"]},
     )
+    _book_changed(updated)
     return updated
+
+
+async def replace_take_profit(position: dict[str, Any]) -> dict[str, Any]:
+    """Live only: move the resting take-profit sell to the position's (revised) target."""
+    from app.trading.runtime import runtime
+
+    if position.get("trading_mode") != "live" or position.get("status") != "open":
+        return position
+    if position.get("tp_order_id"):
+        try:
+            wallet = await _ready_wallet(position["user_id"])
+            await runtime.run(wallet, lambda c: c.cancel(position["tp_order_id"]))
+        except Exception:  # noqa: BLE001 - a stale TP order is still covered by the watcher
+            logger.exception("could not cancel the old take-profit order")
+    new_id = await _place_take_profit(position, float(position.get("shares") or 0)) if float(position["target_price"]) < 0.99 else None
+    return await _set(position, {"tp_order_id": new_id})
 
 
 async def _place_take_profit(position: dict[str, Any], shares: float) -> str | None:
@@ -235,6 +259,13 @@ async def close_position(position: dict[str, Any], reason: str, *, book: clob.Bo
     return await finalize(position, exit_price=result.avg_price or 0.0, reason=reason, exit_order_id=result.order_id)
 
 
+def _book_changed(position: dict[str, Any]) -> None:
+    """The worker's copy of the book (agent_markets + dispatcher) follows every open and close."""
+    from app.fleet import book
+
+    book.changed(position["user_id"])
+
+
 async def _set(position: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
     rows = await db().update("positions", values, [("id", eq(position["id"]))])
     return rows[0] if rows else {**position, **values}
@@ -261,6 +292,7 @@ async def finalize(position: dict[str, Any], *, exit_price: float, reason: str, 
         "time_limit": "Time limit reached",
         "resolved": "Market resolved",
         "manual": "Position closed",
+        "agent_exit": "Your agent closed it",
     }
     await notify(
         position["user_id"],
@@ -269,4 +301,5 @@ async def finalize(position: dict[str, Any], *, exit_price: float, reason: str, 
         f"Exited {shares:g} {position.get('outcome')} at {exit_price * 100:.1f}¢ · P&L {'+' if pnl >= 0 else '−'}${abs(pnl):.2f}.",
         {"position_id": position["id"]},
     )
+    _book_changed(updated)
     return updated

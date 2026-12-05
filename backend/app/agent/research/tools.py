@@ -205,6 +205,11 @@ def search_memory(memory: dict[str, Any], query: str, limit: int = 8) -> list[di
             if (e["src"] == n["id"] or e["dst"] == n["id"]) and e["src"] in by_id and e["dst"] in by_id
         ][:5]
         out.append({"label": n["label"], "kind": n["kind"], "weight": n.get("weight"), "summary": n.get("summary"), "links": links})
+    for t in memory.get("learned") or []:
+        if len(out) >= limit + 4:
+            break
+        if any(w in t["text"].lower() for w in words):
+            out.append({"label": "learned from a trade", "kind": t.get("kind", "trade"), "summary": t["text"]})
     return out
 
 

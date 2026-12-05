@@ -11,6 +11,8 @@ polymarket-client==0.5.0
 eth-account>=0.13
 hexbytes>=1.2
 hiero-sdk-python==0.3.0
+# Memory layer; same pin as the main orchestrator-worker.
+zep-cloud==3.23.0
 
 # tests
 pytest>=8

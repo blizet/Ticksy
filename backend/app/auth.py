@@ -1,8 +1,9 @@
 """Supabase access-token verification (ported from Conduence, trimmed).
 
-The browser signs in with Supabase and sends the access token as a Bearer
-header. HS256 tokens verify against the legacy JWT secret; RS256/ES256 tokens
-against the project's JWKS.
+Clients are terminals: ``conduence`` registers once (POST /api/cli/register) and
+sends its device token (HS256, aud "conduence-cli") as a Bearer header. A Supabase
+access token is still accepted (HS256 legacy secret or the project's JWKS), so a
+future client can sign in with Supabase Auth without server changes.
 """
 from __future__ import annotations
 
@@ -58,12 +59,7 @@ def issue_cli_token(user_id: str, display_name: str | None = None) -> str:
 
 
 def public_auth_config() -> dict[str, Any]:
-    s = get_settings()
-    return {
-        "enabled": auth_enabled(),
-        "supabase_url": s.supabase_url or None,
-        "supabase_anon_key": s.supabase_anon_key or None,
-    }
+    return {"enabled": auth_enabled(), "kind": "cli-device-token", "register": "/api/cli/register"}
 
 
 def _jwks():

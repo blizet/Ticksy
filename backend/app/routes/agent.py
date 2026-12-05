@@ -90,7 +90,16 @@ async def patch_agent(body: AgentPatch, user: AuthedUser = Depends(current_user)
                 except Exception:  # noqa: BLE001
                     pass
     rows = await db().update("agents", values, [("id", eq(agent["id"]))])
+    _resync(user.user_id, agent)
     return {"agent": rows[0] if rows else agent}
+
+
+def _resync(user_id: str, agent: dict[str, Any]) -> None:
+    """Fleet mode: status, stakes and triggers live in agent_configs + routes; re-sync them."""
+    if get_settings().fleet_mode and agent.get("fleet_status") == "provisioned":
+        from app.fleet import provision
+
+        spawn(provision.sync(user_id), name=f"fleet-sync-{user_id}")
 
 
 @router.patch("/api/agent/triggers/{trigger_id}")
@@ -99,9 +108,13 @@ async def patch_trigger(trigger_id: str, body: TriggerPatch, user: AuthedUser = 
     if not trigger:
         raise HTTPException(404, "Trigger not found.")
     try:
-        return {"trigger": await set_enabled(trigger, body.enabled)}
+        updated = await set_enabled(trigger, body.enabled)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(502, f"NewsLiquid did not accept the change: {exc}") from exc
+    agent = await get_agent(user.user_id)
+    if agent:
+        _resync(user.user_id, agent)
+    return {"trigger": updated}
 
 
 @router.get("/api/agent/memory")
@@ -151,6 +164,21 @@ async def simulate(body: SimulateIn, user: AuthedUser = Depends(current_user)) -
             raise HTTPException(404, "No fresh news for your topics in the last day; type a headline instead.")
         hit = hits[0]
         headline, summary, url, source = hit["title"], hit.get("snippet") or "", hit["url"], hit.get("source") or "Firecrawl"
+    if get_settings().fleet_mode:
+        # Same path as live news: a strategy.triggered frame into the main dispatcher, which
+        # wakes a research worker (and a book review when anything is held).
+        from app.fleet import dispatcher
+
+        routed = [t for t in triggers if t.get("provider_strategy_id") and t.get("enabled", True)]
+        target = trigger if trigger in routed else (routed[0] if routed else None)
+        if not target:
+            raise HTTPException(409, "None of your triggers is registered with NewsLiquid, so the fleet cannot route news to you.")
+        try:
+            result = await dispatcher.inject_event(int(target["provider_strategy_id"]), headline=headline, url=url,
+                                                   name=target.get("name") or "")
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"The event dispatcher did not take the event: {exc}") from exc
+        return {"event": {"headline": headline, "url": url, "source": "simulate", "dispatch": result.get("result", result)}}
     event = await pipeline.create_event(
         user_id=user.user_id,
         agent_id=agent["id"],

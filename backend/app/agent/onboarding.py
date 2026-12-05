@@ -20,6 +20,7 @@ STEPS = [
     ("wallet", "Creating your trading wallet"),
     ("triggers", "Writing your news triggers"),
     ("memory", "Researching your topics"),
+    ("fleet", "Deploying your agent"),
     ("first_events", "Finding your first markets"),
 ]
 BOOTSTRAP_EVENTS = 2
@@ -27,7 +28,8 @@ BOOTSTRAP_TIMEOUT_S = 420
 
 
 def initial_steps() -> list[dict[str, Any]]:
-    return [{"key": k, "label": label, "status": "pending", "detail": ""} for k, label in STEPS]
+    fleet = get_settings().fleet_mode
+    return [{"key": k, "label": label, "status": "pending", "detail": ""} for k, label in STEPS if fleet or k != "fleet"]
 
 
 class Progress:
@@ -66,6 +68,28 @@ async def markets_for_topic(topic: dict[str, Any]) -> list[dict[str, Any]]:
         events = []
     markets = [m for m in gamma.markets_of(events) if gamma.tradable(m)]
     return sorted(markets, key=lambda m: -(m.get("volume_24h") or 0))[:8]
+
+
+async def _inject_seeds(seeds: list[dict[str, Any]], triggers: list[dict[str, Any]]) -> int:
+    """Fleet mode: the first stories go through the dispatcher like any NewsLiquid frame."""
+    from app.fleet import dispatcher
+
+    by_id = {t["id"]: t for t in triggers}
+    sent = 0
+    for seed in seeds:
+        trigger = by_id.get(seed.get("trigger_id")) or next((t for t in triggers if t.get("provider_strategy_id")), None)
+        try:
+            pid = int(str((trigger or {}).get("provider_strategy_id") or "0"))
+        except ValueError:
+            pid = 0
+        if pid <= 0:
+            continue
+        try:
+            await dispatcher.inject_event(pid, headline=seed["headline"], url=seed.get("url"), name=(trigger or {}).get("name", ""))
+            sent += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("seed injection failed: %s", exc)
+    return sent
 
 
 async def run(user_id: str, payload: dict[str, Any]) -> None:
@@ -146,6 +170,29 @@ async def run(user_id: str, payload: dict[str, Any]) -> None:
         sources = sum(len(v) for v in articles.values())
         await progress.mark("memory", "done", f"{stats['nodes']} memories from {sources} articles")
 
+        if s.fleet_mode:
+            # The main dispatcher + orchestrator-worker run this agent from here on:
+            # Zep graph (with the research above as teachings), config, trigger routes.
+            await progress.mark("fleet", "running")
+            from app.fleet import provision
+
+            try:
+                deployed = await provision.sync(user_id)
+                taught = await provision.teach_onboarding_memory(user_id)
+                await progress.mark("fleet", "done", f"{deployed['routes']} triggers routed · {taught} memories in Zep")
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("fleet provisioning failed")
+                await db().update("agents", {"fleet_status": "failed", "fleet_error": str(exc)[:400]}, [("id", eq(agent["id"]))])
+                raise RuntimeError(f"Could not deploy your agent: {exc}") from exc
+        elif s.zep_ready:
+            from app.fleet import provision
+
+            try:
+                await provision.ensure_memory(user_id)
+                await provision.teach_onboarding_memory(user_id)
+            except Exception:  # noqa: BLE001 - local mode still has the Supabase graph
+                logger.exception("zep memory setup failed")
+
         try:
             wallet = await wallet_task
         except Exception as exc:  # noqa: BLE001 - a wallet problem must not sink onboarding
@@ -190,6 +237,16 @@ async def run(user_id: str, payload: dict[str, Any]) -> None:
                         "news_source": "Polymarket",
                     }
                 )
+        if s.fleet_mode:
+            sent = await _inject_seeds(seeds, triggers)
+            await progress.mark("first_events", "done" if sent else "warning",
+                                f"{sent} stories sent to your agent; cards land in a few minutes" if sent
+                                else "Waiting for the first news on your topics")
+            await db().update(
+                "profiles", {"onboarding_status": "done", "onboarding_steps": progress.steps}, [("user_id", eq(user_id))]
+            )
+            await notify(user_id, "onboarding", "Your agent is live", "It will push new markets to Home as your triggers fire.")
+            return
         events = [
             await pipeline.create_event(user_id=user_id, agent_id=agent["id"], source="bootstrap", **seed) for seed in seeds
         ]

@@ -37,10 +37,19 @@ def _bool(name: str, default: bool = False) -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+# Every agent-facing tool the main unified-mcp serves (its TOOL_MANIFEST minus server_only rows).
+DEFAULT_TOOL_CATALOG: tuple[str, ...] = (
+    "find_markets", "get_market_snapshot", "get_event_bundle", "websearch", "list_news_types",
+    "scan_smart_activity", "get_smart_money_context", "get_wallet_overview", "get_crypto_holdings",
+    "get_crypto_holding_changes", "search_companies", "get_company_info", "get_company_report_text",
+    "search_news_advanced", "get_news_by_signal", "get_twitter_user", "get_twitter_tweet_by_id",
+    "twitter_websearch",
+)
+
+
 @dataclass(frozen=True)
 class Settings:
     supabase_url: str
-    supabase_anon_key: str
     supabase_service_role_key: str
     supabase_jwt_secret: str
 
@@ -85,6 +94,34 @@ class Settings:
     watcher_interval_s: float
     enable_simulate: bool
 
+    # Fleet mode: the main Conduence event-dispatcher + orchestrator-worker images run the
+    # research and book workers; this API is their control plane.
+    worker_mode_raw: str
+    event_dispatcher_url: str
+    event_dispatcher_auth_token: str
+    wake_auth_token: str
+    blaxel_workspace: str
+    blaxel_gateway_token: str
+    zep_api_key: str
+    fleet_tool_catalog: tuple[str, ...]
+
+    @property
+    def fleet_configured(self) -> bool:
+        return bool(self.event_dispatcher_url and self.event_dispatcher_auth_token and self.wake_auth_token)
+
+    @property
+    def fleet_mode(self) -> bool:
+        """True when the main images run the workers; False runs the in-process harness."""
+        if self.worker_mode_raw == "local":
+            return False
+        if self.worker_mode_raw == "fleet":
+            return True
+        return self.fleet_configured
+
+    @property
+    def zep_ready(self) -> bool:
+        return bool(self.zep_api_key)
+
     @property
     def live_trading(self) -> bool:
         return self.trading_env == "live"
@@ -128,6 +165,15 @@ class Settings:
             "AZURE_AI_FOUNDRY_ENDPOINT": self.azure_endpoint,
             "AZURE_AI_FOUNDRY_API_KEY": self.azure_api_key,
         }
+        if self.fleet_mode:
+            required.update(
+                {
+                    "EVENT_DISPATCHER_URL": self.event_dispatcher_url,
+                    "EVENT_DISPATCHER_AUTH_TOKEN": self.event_dispatcher_auth_token,
+                    "CONDUENCE_WAKE_AUTH_TOKEN": self.wake_auth_token,
+                    "ZEP_API_KEY": self.zep_api_key,
+                }
+            )
         if self.live_trading:
             required.update(
                 {
@@ -147,7 +193,6 @@ def get_settings() -> Settings:
     trading_env = _env("TRADING_ENV", "paper").lower()
     return Settings(
         supabase_url=_env("SUPABASE_URL").rstrip("/"),
-        supabase_anon_key=_env("SUPABASE_ANON_KEY"),
         supabase_service_role_key=_env("SUPABASE_SERVICE_ROLE_KEY"),
         supabase_jwt_secret=_env("SUPABASE_JWT_SECRET"),
         azure_endpoint=_env("AZURE_AI_FOUNDRY_ENDPOINT").rstrip("/"),
@@ -183,4 +228,12 @@ def get_settings() -> Settings:
         enable_watcher=_bool("ENABLE_WATCHER", True),
         watcher_interval_s=_float("WATCHER_INTERVAL_S", 20.0),
         enable_simulate=_bool("ENABLE_SIMULATE", True),
+        worker_mode_raw=_env("WORKER_MODE", "auto").lower(),
+        event_dispatcher_url=_env("EVENT_DISPATCHER_URL").rstrip("/"),
+        event_dispatcher_auth_token=_env("EVENT_DISPATCHER_AUTH_TOKEN") or _env("INGESTION_AUTH_TOKEN"),
+        wake_auth_token=_env("CONDUENCE_WAKE_AUTH_TOKEN"),
+        blaxel_workspace=_env("BL_WORKSPACE"),
+        blaxel_gateway_token=_env("MCP_GATEWAY_TOKEN") or _env("BL_API_KEY"),
+        zep_api_key=_env("ZEP_API_KEY"),
+        fleet_tool_catalog=tuple(t for t in _env("FLEET_TOOL_CATALOG").replace(" ", "").split(",") if t) or DEFAULT_TOOL_CATALOG,
     )

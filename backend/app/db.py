@@ -130,6 +130,10 @@ class Database:
         result = await self._request("DELETE", table, params=params, prefer="return=representation")
         return result or []
 
+    async def rpc(self, fn: str, args: dict[str, Any]) -> Any:
+        """Call a Postgres function through PostgREST (``POST /rpc/<fn>``)."""
+        return await self._request("POST", f"rpc/{fn}", body=args)
+
     async def count(self, table: str, params: Params | None = None) -> int:
         try:
             resp = await self._http.request(

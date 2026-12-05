@@ -1,7 +1,12 @@
-"""Conduence mobile API (hackathon build).
+"""Conduence API for the `conduence` terminal app.
 
-Run from backend/:  uvicorn app.main:app --port 5000 --reload
-The Next.js frontend proxies /api/* here (frontend/next.config.ts).
+Run from backend/:  uvicorn app.main:app --port 5000 --reload  (the CLI starts it for you)
+
+Two worker modes (WORKER_MODE=auto|fleet|local):
+  fleet  the main Conduence images do the work: the event-dispatcher owns the NewsLiquid
+         socket and wakes orchestrator-worker sandboxes (research + book workers); this
+         API is their control plane (app/routes/internal.py). Needs a public URL.
+  local  everything in this process (NewsLiquid socket, research harness): offline dev.
 """
 from __future__ import annotations
 
@@ -10,7 +15,6 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app import db as db_module
@@ -18,7 +22,7 @@ from app import http
 from app.config import get_settings
 from app.db import DBError
 from app.newsliquid.wss import NewsLiquidStream
-from app.routes import agent, cards, meta, onboarding, social, trading
+from app.routes import agent, cards, internal, meta, onboarding, social, trading
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("conduence")
@@ -54,11 +58,14 @@ async def lifespan(_: FastAPI):
         publisher.start()
         if s.enable_watcher:
             watcher.start()
-        if s.enable_news_wss and s.wss_ready:
+        # In fleet mode the dispatcher owns the NewsLiquid socket; a second one here would
+        # wake the in-process harness too and every event would be researched twice.
+        if s.enable_news_wss and s.wss_ready and not s.fleet_mode:
             stream = NewsLiquidStream(ingest_newsliquid)
             stream.start()
         if s.hedera_ready:
             spawn(_republish_pending(), name="hcs-backfill")
+    logger.info("workers: %s", "fleet (main dispatcher + orchestrator-worker)" if s.fleet_mode else "local (in-process)")
     logger.info("trading mode: %s%s", s.trading_mode, " (KILL SWITCH ON)" if s.trading_kill_switch else "")
     try:
         yield
@@ -90,13 +97,6 @@ async def _republish_pending() -> None:
 
 
 app = FastAPI(title="Conduence mobile API", version="0.1.0", lifespan=lifespan)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 
 @app.exception_handler(DBError)
@@ -108,5 +108,5 @@ async def db_error(_: Request, exc: DBError) -> JSONResponse:
     return JSONResponse(status_code=status, content={"detail": str(exc)})
 
 
-for module in (meta, onboarding, cards, trading, agent, social):
+for module in (meta, onboarding, cards, trading, agent, social, internal):
     app.include_router(module.router)

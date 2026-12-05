@@ -7,8 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from app.agent import workers
-from app.agent.memory import bump_for_trade
+from app.agent import shape
 from app.auth import AuthedUser, current_user
 from app.config import get_settings
 from app.db import db, eq, in_
@@ -121,9 +120,8 @@ async def confirm(quote_id: str, user: AuthedUser = Depends(current_user)) -> di
             upsert=True,
             on_conflict="user_id,card_id",
         )
-        # Right swipe: instant tag bump, then wake the research worker to refine memory.
-        spawn(bump_for_trade(user.user_id, card), name="swipe-memory")
-        workers.right_swipe(user.user_id, card["id"], position["id"])
+        # Right swipe: Shape (backend model) distills the card into the user's memory.
+        spawn(shape.learn_from_trade(user.user_id, card["id"], position["id"]), name="shape-memory")
     return {"position": position}
 
 

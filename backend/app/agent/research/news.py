@@ -147,6 +147,8 @@ def _memory_block(state: WakeState) -> dict[str, Any]:
     return {
         "thesis": state.memory.get("thesis"),
         "user_preferences": state.memory.get("preferences"),
+        # Whole statements, never truncated into a summary: what the user's right swipes taught.
+        "learned_from_trades": [t["text"] for t in (state.memory.get("learned") or [])[-20:]],
         "nodes": [
             {"label": n["label"], "kind": n["kind"], "weight": n.get("weight"), "summary": (n.get("summary") or "")[:200]}
             for n in (state.memory.get("nodes") or [])[:24]

@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-from app.agent import matcher, memory, workers
-from app.agent.research import learn, news, tools
+from app.agent import matcher, memory, shape
+from app.agent.research import news, tools
 from app.agent.research.state import WakeBudget, WakeState
 
 
@@ -91,7 +91,7 @@ def env(monkeypatch):
     db.t["memory_edges"] = []
     db.t["events"] = [{"id": "e1", "user_id": user, "agent_id": "a1", "trigger_id": None, "headline": "Oman says US-Iran talks resume Monday",
                        "summary": "", "news_source": "Reuters", "url": "https://n.test/1", "received_at": "2026-12-04T10:00:00Z", "status": "received"}]
-    for mod in ("app.agent.research.news", "app.agent.research.learn", "app.agent.memory", "app.agent.matcher", "app.store"):
+    for mod in ("app.agent.research.news", "app.agent.shape", "app.agent.memory", "app.agent.matcher", "app.store"):
         monkeypatch.setattr(f"{mod}.db", lambda: db)
     hormuz, deal, oil = market("c-hormuz", "Hormuz closed by March?", 0.2), market("c-deal", "US-Iran deal by March?", 0.3), market("c-oil", "Oil above $90 in Jan?", 0.35)
 
@@ -192,59 +192,78 @@ def test_news_wake_gather_loops_back_then_skips(env, monkeypatch):
     assert env["db"].t["events"][0]["no_match_reason"] == "Fully priced in."
 
 
-def test_right_swipe_wake_refines_memory(env, monkeypatch):
+def _trade(db, user):
+    db.t["cards"] = [{"id": "k1", "user_id": user, "title": "US-Iran deal by March?", "outcome": "No", "tags": ["Iran"],
+                      "rationale": "Talks resumed but sanctions relief is stuck.", "agent_entry": 0.7, "target_price": 0.85,
+                      "stop_loss": 0.6, "time_limit_hours": 72,
+                      "reasoning": {"event": {"headline": "Oman says talks resume"}, "event_read": "talks resume",
+                                    "decision": {"agent_entry": 0.7, "target_price": 0.85, "stop_loss": 0.6, "time_limit_hours": 72}}}]
+    db.t["positions"] = [{"id": "p1", "user_id": user, "card_id": "k1", "status": "open", "entry_price": 0.7,
+                          "target_price": 0.85, "stop_loss": 0.65, "time_limit_hours": 72}]
+    db.t["notifications"] = []
+
+
+def test_shape_merges_trade_into_existing_node(env, monkeypatch):
     db, user = env["db"], env["user"]
-    db.t["cards"] = [{"id": "k1", "user_id": user, "title": "US-Iran deal by March?", "outcome": "No", "tags": ["Iran", "Oman"],
-                      "rationale": "r", "agent_entry": 0.7, "target_price": 0.85, "stop_loss": 0.6, "time_limit_hours": 72,
-                      "reasoning": {"event": {"headline": "talks"}}}]
-    db.t["positions"] = [{"id": "p1", "user_id": user, "card_id": "k1", "status": "open", "target_price": 0.8, "stop_loss": 0.65, "time_limit_hours": 72}]
-    db.t["swipes"], db.t["notifications"] = [], []
-    seen: list[str] = []
-    script(monkeypatch, [
-        {"calls": [{"tool": "search_memory", "args_json": '{"query": "Iran"}', "why": "w"}]},
-        {"nodes": [{"label": "Iran", "kind": "entity", "summary": "Talks resume via Oman", "weight_delta": 0.3},
-                   {"label": "Oman mediation", "kind": "entity", "summary": "Oman hosts talks", "weight_delta": 0.2}],
-         "edges": [{"src": "Oman mediation", "dst": "Iran", "relation": "influences", "rationale": "host", "weight": 0.7},
-                   {"src": "Ghost", "dst": "Iran", "relation": "drives", "rationale": "x", "weight": 0.5}],
-         "retire": [], "preferences": "- Fades deal deadlines\n- Tightens stops", "thesis": "New thesis", "learned": "You fade deal deadlines."},
-    ], seen)
-    audit = asyncio.run(learn.run(user, ["k1"], ["p1"]))
-    assert seen == ["memory_planner", "memory_writer"]
+    _trade(db, user)
+    seen, prompts = [], []
+
+    async def complete_json(*, system, user, schema, name, **kw):
+        seen.append(name)
+        prompts.append(user)
+        return {"memory_worthy": True, "topic": "iran", "kind": "entity", "related": [],
+                "statement": "Took No on a US-Iran deal by March at 70c; expects talks to stall, with a tighter 65c stop."}
+
+    monkeypatch.setattr("app.llm.complete_json", complete_json)
+    out = asyncio.run(shape.learn_from_trade(user, "k1", "p1"))
+    assert seen == ["shape_trade_memory"]  # one backend model call, no tools, no wake
+    assert '"user_changed": {"stop_loss": 0.65}' in prompts[0]  # the user's own stop reaches Shape
     iran = next(n for n in db.t["memory_nodes"] if n["label"] == "Iran")
-    assert iran["weight"] == pytest.approx(1.5) and iran["summary"] == "Talks resume via Oman"
-    assert len(db.t["memory_edges"]) == 1  # edge to an unknown node is dropped
-    assert db.t["agents"][0]["thesis"] == "New thesis" and "Fades" in db.t["agents"][0]["preferences"]
-    assert db.t["notifications"][0]["kind"] == "learned"
-    assert audit["memory"] == {"nodes": 2, "edges": 1, "retired": 0}
+    assert iran["weight"] == pytest.approx(1.35) and iran["summary"] == "Talks stalled"  # summary never rewritten
+    assert iran["meta"]["teachings"][-1]["text"].startswith("Took No on a US-Iran deal")
+    assert out["created"] is False and db.t["notifications"][0]["kind"] == "learned"
+    # News wakes see the whole teaching in its own block (never truncated into a node summary).
+    snap = asyncio.run(memory.snapshot(user))
+    assert snap["learned"][-1]["text"].startswith("Took No on a US-Iran deal")
+    assert snap["nodes"][0]["summary"] == "Talks stalled"
+    # The same card is never learned twice.
+    again = asyncio.run(shape.learn_from_trade(user, "k1", "p1"))
+    assert again["skipped"] and len(iran["meta"]["teachings"]) == 1
 
 
-def test_right_swipes_coalesce_into_one_wake(monkeypatch):
-    calls: list[tuple[str, list[str]]] = []
+def test_shape_creates_new_topic_and_links_existing(env, monkeypatch):
+    db, user = env["db"], env["user"]
+    _trade(db, user)
 
-    async def fake_run(user_id, cards, positions):
-        calls.append((user_id, cards))
-        await asyncio.sleep(0.01)
-        return {"learned": "ok"}
+    async def complete_json(**kw):
+        return {"memory_worthy": True, "topic": "Oman mediation", "kind": "topic", "related": ["Iran", "Ghost"],
+                "statement": "Backs Oman-hosted talks stalling before March."}
 
-    class Run(dict):
-        async def __aenter__(self):
-            return self
+    monkeypatch.setattr("app.llm.complete_json", complete_json)
+    out = asyncio.run(shape.learn_from_trade(user, "k1", None))
+    node = next(n for n in db.t["memory_nodes"] if n["label"] == "Oman mediation")
+    assert node["summary"] == "Backs Oman-hosted talks stalling before March." and out["created"]
+    assert out["links"] == 1 and len(db.t["memory_edges"]) == 1  # unknown label is not linked
 
-        async def __aexit__(self, *a):
-            return False
 
-    monkeypatch.setattr(workers.learn, "run", fake_run)
-    monkeypatch.setattr(workers, "agent_run", lambda *a, **k: Run())
+def test_shape_fails_open_and_skips_empty(env, monkeypatch):
+    db, user = env["db"], env["user"]
+    _trade(db, user)
 
-    async def main():
-        workers.right_swipe("u", "k1", "p1")
-        await asyncio.sleep(0)
-        workers.right_swipe("u", "k2", "p2")
-        workers.right_swipe("u", "k3", "p3")
-        await asyncio.sleep(0.1)
+    async def boom(**kw):
+        raise RuntimeError("model down")
 
-    asyncio.run(main())
-    assert calls == [("u", ["k1"]), ("u", ["k2", "k3"])]
+    monkeypatch.setattr("app.llm.complete_json", boom)
+    asyncio.run(shape.learn_from_trade(user, "k1", "p1"))
+    iran = next(n for n in db.t["memory_nodes"] if n["label"] == "Iran")
+    assert iran["meta"]["teachings"][0]["text"] == 'I took No on "US-Iran deal by March?" at 70c.'
+
+    async def nothing(**kw):
+        return {"memory_worthy": False, "topic": "", "kind": "topic", "statement": "", "related": []}
+
+    monkeypatch.setattr("app.llm.complete_json", nothing)
+    db.t["cards"][0]["id"] = "k2"
+    assert asyncio.run(shape.learn_from_trade(user, "k2", None)) is None
 
 
 def test_left_swipe_route_never_touches_memory():
@@ -253,4 +272,5 @@ def test_left_swipe_route_never_touches_memory():
     from app.routes import cards
 
     assert "memory" not in inspect.getsource(cards.swipe).split('"""')[-1]
+    assert "shape" not in inspect.getsource(cards)
     assert not hasattr(memory, "apply_swipe")

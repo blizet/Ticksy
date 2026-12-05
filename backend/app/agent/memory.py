@@ -2,9 +2,9 @@
 
 Memory is a small weighted graph (memory_nodes / memory_edges) plus the agent's
 thesis and the user's learned preferences. News wakes read it as loose context.
-Right swipes (trades taken) are the only user action that writes to it: an
-instant tag bump here, then the research worker's right-swipe wake
-(``app.agent.research.learn``) rewrites nodes, causal edges, thesis and preferences.
+Right swipes (trades taken) are the only user action that writes to it, through
+Shape (``app.agent.shape``): one delta statement per trade, merged into the
+matching node's teachings or a new node. Passes never reach memory.
 """
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from app.store import get_agent
 
 logger = logging.getLogger(__name__)
 
-RIGHT_DELTA = 0.15
 MIN_WEIGHT, MAX_WEIGHT = 0.1, 3.0
 
 SYSTEM = """You are the research memory of a prediction-market agent. From fresh news articles and the live
@@ -183,32 +182,50 @@ async def build_memory(
     return {"nodes": len(saved), "edges": len(edges), "thesis": thesis}
 
 
+async def learned(user_id: str, agent: dict[str, Any] | None = None, *, limit: int = 30) -> list[dict[str, Any]]:
+    """What the user's trades taught (Shape), newest last: from Zep when configured, else the Supabase graph."""
+    from app import zep_memory
+    from app.config import get_settings
+
+    agent = agent or await get_agent(user_id) or {}
+    if get_settings().zep_ready and agent.get("zep_user_id"):
+        try:
+            episodes = await zep_memory.teachings(agent["zep_user_id"], lastn=200)
+            learned_eps = [e for e in episodes if e.get("kind") in {"trade", "preference"}]
+            return [{"text": e["content"][:600], "kind": e["kind"], "at": e.get("created_at")} for e in learned_eps[-limit:]]
+        except Exception:  # noqa: BLE001 - memory is context; a Zep hiccup must not fail the wake
+            logging.getLogger(__name__).warning("zep teachings unavailable for %s", user_id)
+    nodes = await db().select("memory_nodes", [("user_id", eq(user_id)), ("limit", "200")], columns="label,meta")
+    out = [
+        {"text": str(t.get("text") or "")[:600], "kind": "trade", "topic": n["label"], "at": t.get("at")}
+        for n in nodes for t in ((n.get("meta") or {}).get("teachings") or []) if t.get("text")
+    ]
+    out.sort(key=lambda t: str(t.get("at") or ""))
+    return out[-limit:]
+
+
 async def context_for(user_id: str, *, limit: int = 24) -> dict[str, Any]:
-    """What the matcher reads: thesis, learned preferences and the heaviest memory nodes."""
+    """What the one-call matcher reads: thesis, learned preferences, what trades taught, heaviest nodes."""
     agent = await get_agent(user_id) or {}
     nodes = await db().select(
         "memory_nodes",
         [("user_id", eq(user_id)), ("order", "weight.desc"), ("limit", str(limit))],
-        columns="label,kind,summary,weight,meta",
+        columns="label,kind,summary,weight",
     )
     return {
         "thesis": agent.get("thesis") or "",
         "preferences": agent.get("preferences") or "",
+        "learned_from_trades": await learned(user_id, agent),
         "memory": [
-            {
-                "label": n["label"],
-                "kind": n["kind"],
-                "weight": round(float(n["weight"]), 2),
-                "summary": (n.get("summary") or "")[:280],
-                "swipes": {k: v for k, v in (n.get("meta") or {}).items() if k in {"likes", "passes"}},
-            }
+            {"label": n["label"], "kind": n["kind"], "weight": round(float(n["weight"]), 2),
+             "summary": (n.get("summary") or "")[:280]}
             for n in nodes
         ],
     }
 
 
 async def snapshot(user_id: str, *, limit: int = 60) -> dict[str, Any]:
-    """The memory one wake reads, loaded once: thesis, preferences, heaviest nodes and their edges."""
+    """The memory one wake reads, loaded once: thesis, preferences, what trades taught, nodes and edges."""
     agent = await get_agent(user_id) or {}
     nodes = await db().select(
         "memory_nodes",
@@ -222,43 +239,7 @@ async def snapshot(user_id: str, *, limit: int = 60) -> dict[str, Any]:
     return {
         "thesis": agent.get("thesis") or "",
         "preferences": agent.get("preferences") or "",
+        "learned": await learned(user_id, agent),
         "nodes": [{**n, "weight": round(float(n["weight"]), 2)} for n in nodes],
         "edges": [e for e in edges if e["src"] in ids and e["dst"] in ids],
     }
-
-
-async def bump_for_trade(user_id: str, card: dict[str, Any]) -> None:
-    """Instant, deterministic part of a right swipe: the card's tags gain weight.
-
-    Only right swipes (trades the user took) reach memory; passes never do. The
-    research worker's right-swipe wake then rewrites memory with reasoning.
-    """
-    tags = [t for t in dict.fromkeys(str(t).strip() for t in card.get("tags") or []) if t][:6]
-    if not tags:
-        return
-    existing = await db().select("memory_nodes", [("user_id", eq(user_id)), ("limit", "500")], columns="id,label,weight,meta")
-    by_label: dict[str, list[dict[str, Any]]] = {}
-    for node in existing:
-        by_label.setdefault(node["label"].lower(), []).append(node)
-    for tag in tags:
-        nodes = by_label.get(tag.lower())
-        if nodes:
-            for node in nodes:
-                meta = dict(node.get("meta") or {})
-                meta["trades"] = int(meta.get("trades") or 0) + 1
-                weight = max(MIN_WEIGHT, min(MAX_WEIGHT, float(node["weight"]) + RIGHT_DELTA))
-                await db().update("memory_nodes", {"weight": weight, "meta": meta}, [("id", eq(node["id"]))])
-        else:
-            await db().insert(
-                "memory_nodes",
-                {
-                    "user_id": user_id,
-                    "kind": "preference",
-                    "label": tag[:80],
-                    "summary": f"Traded markets like \"{str(card.get('title', ''))[:120]}\".",
-                    "weight": 1.0 + RIGHT_DELTA,
-                    "meta": {"trades": 1, "origin": "right_swipe"},
-                },
-                upsert=True,
-                on_conflict="user_id,kind,label",
-            )
