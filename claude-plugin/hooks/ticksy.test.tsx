@@ -1,0 +1,224 @@
+// Runs the panel against a fake Ticksy API: `claude plugin test claude-plugin`.
+import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
+const API = 'http://127.0.0.1:5000'
+
+const PANE = {
+  plugin: 'ticksy',
+  component: 'Pane',
+  requestId: 'ticksy',
+  props: {
+    title: 'Ticksy',
+    isFocused: false,
+    bodyColumns: 60,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 40 },
+    view: {},
+  },
+} as const
+
+const CARD = {
+  id: 'c1',
+  market: { title: 'Will Iran and Israel agree to a ceasefire by Dec 31?', outcome: 'Yes', end_date: null, url: 'https://polymarket.com/event/x' },
+  prices: { agent_entry: 0.4, current: 0.41, target: 0.52, stop_loss: 0.33 },
+  event: { id: 'e1', headline: 'Talks moved to Cairo', url: 'https://example.com/news', source: 'Reuters', received_at: null },
+  confidence: 0.78,
+  quote: 'Both sides confirm.',
+  saved: false,
+  stake_usd: 10,
+  time_limit_hours: 72,
+  smart_money: { lean: 'Yes', lean_strength: 0.64, summary: 'Large wallets are buying' },
+}
+const CARD2 = { ...CARD, id: 'c2', market: { ...CARD.market, title: 'Will oil close above $90 this week?' } }
+
+const QUOTE = {
+  id: 'q1',
+  order_kind: 'market',
+  outcome: 'Yes',
+  est_avg_price: 0.41,
+  est_shares: 24.4,
+  stake_usd: 10,
+  target_price: 0.52,
+  stop_loss: 0.33,
+  potential_profit: 2.68,
+  loss_at_stop: 1.95,
+  time_limit_hours: 72,
+  ttl_s: 20,
+  trading_mode: 'paper',
+}
+
+type Call = { method: string; path: string; query: string; body?: unknown }
+type Route = (body: unknown, query: URLSearchParams) => unknown
+
+/** Answers $.http.fetch from a table of `METHOD /path` routes and records each call. */
+function fakeApi(on: On, routes: Record<string, Route>): Call[] {
+  const calls: Call[] = []
+  on('http.fetch', (_$, e) => {
+    const url = new URL(e.url)
+    const method = e.init?.method ?? 'GET'
+    const body = typeof e.init?.body === 'string' ? JSON.parse(e.init.body) : undefined
+    calls.push({ method, path: url.pathname, query: url.search, body })
+    const route = routes[`${method} ${url.pathname}`]
+    if (!route) return { value: { status: 404, ok: false, headers: {}, text: JSON.stringify({ detail: `no route ${method} ${url.pathname}` }) } }
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(route(body, url.searchParams) ?? {}) } }
+  })
+  return calls
+}
+
+const READY: Record<string, Route> = {
+  'GET /api/config': () => ({ missing_keys: [] }),
+  'GET /api/me': () => ({ profile: { handle: 'sam', onboarding_status: 'done' }, agent: { stake_usd: 10 }, features: { trading_mode: 'paper' } }),
+  'GET /api/feed': (_b, q) => ({ cards: q.get('mode') === 'remix' ? [] : [CARD, CARD2], pending_events: [], following: 0 }),
+  'GET /api/cards/c1/history': () => ({ prices: [0.36, 0.38, 0.41] }),
+  'GET /api/cards/c2/history': () => ({ prices: [] }),
+  'POST /api/cards/c1/swipe': () => ({}),
+  'POST /api/cards/c1/quote': () => QUOTE,
+  'POST /api/quotes/q1/confirm': () => ({ position: { status: 'open' } }),
+  'GET /api/positions': () => ({ positions: [], summary: { open: 1, unrealized_pnl: 0, trading_mode: 'paper' } }),
+  'GET /api/notifications': () => ({ notifications: [] }),
+}
+
+/** The engine beneath the plugin, as a session in a wide fullscreen terminal would answer it. */
+function engine(on: On, signedIn: boolean) {
+  mock.store(on, signedIn ? { [`account:${API}`]: { token: 't1' }, [`funded:${API}`]: true } : {})
+  mock.env(on, {})
+  const clock = mock.clock(on, { now: 1_000_000 })
+  const opened: string[] = []
+  const open = new Set<string>()
+  on('command.register', () => ({ value: { command: 'ticksy' } }))
+  on('ui.open', (_$, e) => {
+    opened.push(e.id)
+    open.add(e.id)
+    return { value: { isPlaced: true } }
+  })
+  on('ui.close', (_$, e) => {
+    open.delete(e.id)
+    return { value: undefined }
+  })
+  on('ui.panes', () => ({ value: [...open].map(id => ({ id, title: 'Ticksy', isShown: true, isFocused: false, isPlaced: true })) }))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  /** Starts the session and lets the panel's first load finish. */
+  const start = async ($: Engine) => {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await clock.advance(1)
+  }
+  return { clock, opened, start }
+}
+
+test('without a reachable API the panel says so and offers a retry', async ($, on) => {
+  const { start } = engine(on, false)
+  on('http.fetch', () => ({ value: { status: 502, ok: false, headers: {}, text: '' } }))
+  await start($)
+
+  for (const surface of ['terminal', 'desktop', 'vscode'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ type: 'Text', text: /Request failed \(502\)/ }))?.text).toContain('502')
+    expect(await ui.find({ key: 'retry' })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('a new person is asked for a name, and the account is created', async ($, on) => {
+  const { start } = engine(on, false)
+  const calls = fakeApi(on, {
+    ...READY,
+    'POST /api/cli/register': () => ({ token: 't9', user_id: 'u9', handle: 'robin' }),
+  })
+  await start($)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ key: 'name' })).toBeDefined()
+  await ui.input({ key: 'name', text: 'Robin' })
+  expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/cli/register', body: { display_name: 'Robin' } }))
+  // Funding comes next for a new account.
+  expect(await ui.find({ key: 'start' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the top card shows on every surface, and Pass sends a left swipe', async ($, on) => {
+  const { start } = engine(on, true)
+  const calls = fakeApi(on, READY)
+  await start($)
+
+  // The terminal and the desktop app draw the card in a Client that hears clicks.
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Client', key: 'card' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /ceasefire/, in: 'card' })).toBeDefined()
+    await ui.unmount()
+  }
+  // VS Code's panel and mobile have no Client: the card is drawn as text, with buttons.
+  for (const surface of ['vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: /ceasefire/ })).toBeDefined()
+    expect(await ui.find({ key: 'trade' })).toBeDefined()
+    await ui.unmount()
+  }
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'vscode' })
+  await ui.press({ key: 'pass' })
+  expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/cards/c1/swipe', body: { direction: 'left', mode: 'for_you' } }))
+  expect(await ui.find({ type: 'Text', text: /oil close above/ })).toBeDefined()
+  expect(await ui.find({ key: 'undo' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a right-click on the card gets a quote, and Place order confirms it', async ($, on) => {
+  const { start } = engine(on, true)
+  const calls = fakeApi(on, READY)
+  await start($)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.pointer({ type: 'down', x: 3, y: 2, button: 'right', in: 'card' })
+  expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/cards/c1/quote' }))
+  expect(await ui.find({ type: 'Text', text: /Paper trade/ })).toBeDefined()
+
+  await ui.press({ key: 'place' })
+  expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/quotes/q1/confirm' }))
+  expect(await ui.find({ type: 'Text', text: /Open: Yes on Will Iran/ })).toBeDefined()
+  // The traded card left the stack.
+  expect(await ui.find({ type: 'Text', text: /oil close above/, in: 'card' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the panel opens when Claude starts, and says when Claude is done', async ($, on) => {
+  const { opened, start } = engine(on, true)
+  fakeApi(on, READY)
+  on('turn.start', (_$, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: 'All done.' }))
+  await start($)
+
+  await $.turn.start({ text: 'fix the failing test', turnId: 't1' })
+  expect(opened).toContain('ticksy')
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /Claude is working/ })).toBeDefined()
+  await ui.unmount()
+
+  await $.turn.complete({ answer: 'All done.', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer' })
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /Claude finished/ })).toBeDefined()
+  await ui.press({ key: 'keep' })
+  expect(await ui.find({ type: 'Text', text: /Claude finished/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the panel says when Claude is waiting for approval, and clears it once a tool runs', async ($, on) => {
+  const { start } = engine(on, true)
+  fakeApi(on, READY)
+  on('tool.call', () => ({ result: {} }))
+  on('classic.PermissionRequest', () => ({}))
+  await start($)
+
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'npm publish' } })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /needs your approval/ })).toBeDefined()
+
+  await $.tool.call({ tool: 'Bash', command: 'npm publish' })
+  expect(await ui.find({ type: 'Text', text: /needs your approval/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Claude is working/ })).toBeDefined()
+  await ui.unmount()
+})

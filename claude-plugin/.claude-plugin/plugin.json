@@ -1,0 +1,26 @@
+{
+  "name": "ticksy",
+  "version": "0.1.0",
+  "description": "Swipe Polymarket cards from the news in a panel beside Claude while it works.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "apiUrl": {
+      "type": "string",
+      "title": "Ticksy API address",
+      "description": "Where the Ticksy backend runs, e.g. https://api.your-host.com",
+      "default": "http://127.0.0.1:5000"
+    },
+    "autoOpen": {
+      "type": "boolean",
+      "title": "Open while Claude works",
+      "description": "Open the Ticksy panel each time you send Claude a prompt.",
+      "default": true
+    },
+    "closeWhenDone": {
+      "type": "boolean",
+      "title": "Close when Claude finishes",
+      "description": "Close the panel by itself when Claude's turn ends.",
+      "default": false
+    }
+  }
+}

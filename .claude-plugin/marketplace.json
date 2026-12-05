@@ -1,0 +1,11 @@
+{
+  "name": "ticksy",
+  "owner": { "name": "Ticksy" },
+  "plugins": [
+    {
+      "name": "ticksy",
+      "source": "./claude-plugin",
+      "description": "Swipe Polymarket cards from the news in a panel beside Claude while it works."
+    }
+  ]
+}
