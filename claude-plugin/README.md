@@ -24,20 +24,25 @@ claude --plugin-dir ./claude-plugin
 
 Send Claude any prompt and the panel opens on the right. You can also open it yourself with `/ticksy`.
 
-| Do this | To |
+Every action shows its key beside it (`p: ← Pass`). Press the key or click the action.
+
+| Key | Does |
 | --- | --- |
-| Left-click the card, or `h` / `←` | Pass |
-| Right-click the card, or `l` / `→` | Get a live quote, then **Place order** |
+| `p`, or left-click the card | Pass |
+| `t`, or right-click the card | Get a live quote, then `y` (or Enter) to place the order, `b` to go back |
 | `e` | Set your own entry, stake, take profit, stop loss and time limit |
 | `r` | Read why the agent picked it, checked against Hedera |
-| `s` / `z` | Save the card / undo the last pass |
+| `s` / `u` | Save the card / undo the last pass |
 | `n` | Give your agent a headline |
 | `f` / `w` | Find people to follow (fills Remix) / open your wallet |
 | `1`–`4` | For You · Remix · Positions · Agent |
-| `q` or **Exit** | Close the panel |
+| `a` | Pause or resume your agent (Agent tab) |
+| `q` | Close the panel |
 | `Esc` | Give the keys back to the prompt (the panel stays open) |
 
-Keys work after you click the panel. Clicks work without that.
+Keys work once you click the panel; clicks work any time.
+
+**Arrow keys.** Inside a panel, Claude Code keeps the arrow keys for moving between buttons. To swipe with them, click the **⌨ Arrow keys** bar under the card once: then `←` passes, `→` trades, Enter places the order on the quote screen, and the letter keys above keep working. `Esc` hands the keys back. The bar shows in the terminal and the desktop app, which report raw keys to it.
 
 The top of the panel shows what Claude is doing:
 

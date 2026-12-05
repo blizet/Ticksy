@@ -73,6 +73,7 @@ const onboarding = atom({ plugin: 'ticksy', key: 'onboarding' } as const, FRESH_
 const flash = atom({ plugin: 'ticksy', key: 'flash' } as const, null as Flash, { shape: 'flash-1' })
 const armed = atom({ plugin: 'ticksy', key: 'armed' } as const, null as string | null, { shape: 'armed-1' })
 const clockNow = atom({ plugin: 'ticksy', key: 'now' } as const, 0, { shape: 'now-1' })
+const summary = atom({ plugin: 'ticksy', key: 'summary' } as const, null as Summary | null, { shape: 'summary-1' })
 
 /** Drops keys whose value is undefined, so a state write is plain data. */
 function plain<T>(value: T): T {
@@ -112,6 +113,7 @@ const setOnboarding = ($: $, change: (value: Onboarding) => Onboarding) => updat
 const setFlash = ($: $, change: (value: Flash) => Flash) => update($, flash, change)
 const setArmed = ($: $, change: (value: string | null) => string | null) => update($, armed, change)
 const setClockNow = ($: $, change: (value: number) => number) => update($, clockNow, change)
+const setSummary = ($: $, change: (value: Summary | null) => Summary | null) => update($, summary, change)
 
 // What one load of the module keeps outside $.state: settings and the pacing of polls.
 // register() fills it; a reload starts it over, which only resets the pacing.
@@ -739,6 +741,7 @@ async function refreshSummary($: $): Promise<void> {
   rt.last.summary = await $.clock.now()
   const data = await call<{ summary?: Summary }>($, rt.api, 'GET', '/api/positions', undefined, { status: 'open' })
   const s = data.summary ?? {}
+  await setSummary($, () => plain(s))
   const cards = (await read($, stacks)).for_you.cards.length
   $.ui.status(`Ticksy · ${cards} card${cards === 1 ? '' : 's'} · ${s.open ?? 0} open · ${F.usd(s.unrealized_pnl ?? 0, true)} · ${s.trading_mode ?? ''}`)
 }
@@ -925,6 +928,44 @@ async function switchTab($: $, to: Tab): Promise<void> {
   if (to === 'agent') void job('agent', () => loadAgent($))
 }
 
+const TAB_KEYS: Record<string, Tab> = { '1': 'for_you', '2': 'remix', '3': 'positions', '4': 'agent' }
+
+/**
+ * A key from the arrow-key bar (hooks/keys.tsx), which holds the keyboard after a click:
+ * the same actions the panel's buttons and their hotkeys run, plus ← / → and Enter.
+ */
+async function keyAction($: $, key: string): Promise<void> {
+  const ov = await read($, overlay)
+  if (ov?.kind === 'quote') {
+    if (key === 'return' || key === 'y') await confirmQuote($)
+    else if (key === 'left' || key === 'b' || key === 'backspace') await cancelQuote($)
+    else if (key === 'r' && ov.status !== 'loading' && ov.status !== 'placing') await fetchQuote($)
+    return
+  }
+  if (ov) return
+  if (key === 'q') return closePane($)
+  if (key === 'n') {
+    await setOverlay($, () => ({ kind: 'news' }))
+    return
+  }
+  if (key === 'f') return searchPeople($, '')
+  if (key === 'w') {
+    await setOverlay($, () => ({ kind: 'wallet' }))
+    return loadWallet($)
+  }
+  const to = TAB_KEYS[key]
+  if (to) return switchTab($, to)
+  const t = await read($, tab)
+  if (t === 'agent' && key === 'a') return togglePause($)
+  if (!isMode(t)) return
+  if (key === 'left' || key === 'p') return pass($, t)
+  if (key === 'right' || key === 't') return trade($, t)
+  if (key === 'e') return openEdit($, t)
+  if (key === 'r') return openReasoning($, t)
+  if (key === 's') return toggleSave($, t)
+  if (key === 'u') return undo($)
+}
+
 export const register: Register = (on, options) => {
   const opts = (options ?? {}) as Record<string, unknown>
   rt.base = TICKSY_API
@@ -945,6 +986,8 @@ export const register: Register = (on, options) => {
       void job('tick', () => tick($))
     })
     void boot($)
+    // After an update reloads the plugin, a panel that stayed open picks up the current look.
+    if (await paneOpen($)) void $.ui.open({ id: PANE, title: 'Ticksy', backgroundColor: 'transparent' })
     return next(e)
   })
 
@@ -961,7 +1004,7 @@ export const register: Register = (on, options) => {
     }
     const ph = await read($, phase)
     if (ph.step === 'offline' || ph.step === 'boot') void boot($, true)
-    await $.ui.open({ id: PANE, title: 'Ticksy', focus: true })
+    await $.ui.open({ id: PANE, title: 'Ticksy', focus: true, backgroundColor: 'transparent' })
     return { text: 'Ticksy is open. Esc gives the keys back to the prompt.', isTextDisplayOnly: true }
   })
 
@@ -972,7 +1015,8 @@ export const register: Register = (on, options) => {
     await setClaude($, () => ({ state: 'working', at: now }))
     const ph = await read($, phase)
     if (rt.autoOpen && ph.step !== 'offline' && rt.fullscreen !== false && !(await paneOpen($))) {
-      void $.ui.open({ id: PANE, title: 'Ticksy' })
+      // Transparent: the terminal's own background shows through, so the panel reads as part of it.
+      void $.ui.open({ id: PANE, title: 'Ticksy', backgroundColor: 'transparent' })
     }
     return next(e)
   })
@@ -1013,8 +1057,13 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   // The card's surface module: a left or right click, or ← / → once it has the keys.
+  // The card (a click) and the arrow-key bar (a key) post here from their surface modules.
   on('ui.message', async ($, e, next) => {
-    const data = (e.data ?? {}) as { action?: string; id?: string }
+    const data = (e.data ?? {}) as { action?: string; id?: string; key?: string }
+    if (data.action === 'key' && typeof data.key === 'string') {
+      await keyAction($, data.key)
+      return next(e)
+    }
     const t = await read($, tab)
     if (isMode(t) && (await read($, overlay)) === null) {
       const top = await topOf($, t)
@@ -1061,6 +1110,26 @@ export const register: Register = (on, options) => {
         </Text>
       )
 
+    /**
+     * An action as a key chip: the engine draws a plain Button with a hotkey as `p: Pass`,
+     * so the key to press is always on screen, and a click works the same.
+     */
+    const act = (k: string, hot: string, label: string, onPress: () => unknown, opts: { color?: string; bold?: boolean; focus?: boolean } = {}) => (
+      // The keyed Box is what the pointer hovers: the label underlines under the mouse.
+      <Box key={`hover:${k}`}>
+        <Button key={k} plain hotkey={hot} hover={{ underline: true }} {...(opts.focus ? { autoFocus: true as const } : {})} onPress={() => void onPress()}>
+          <Text bold={opts.bold ?? false} {...(opts.color ? { color: opts.color } : {})}>
+            {label}
+          </Text>
+        </Button>
+      </Box>
+    )
+    const row = (...items: RenderChildren[]) => (
+      <Box flexDirection="row" flexWrap="wrap" columnGap={3}>
+        {items}
+      </Box>
+    )
+
     // -- Claude's state, on top of every screen
     const banner = (() => {
       if (cl.state === 'working') {
@@ -1080,10 +1149,10 @@ export const register: Register = (on, options) => {
             <Text color="success" bold>
               ✓ Claude finished. Back to work!
             </Text>
-            <Box flexDirection="row" columnGap={1}>
-              <Button key="back" variant="primary" label="Back to Claude" onPress={() => void closePane($)} />
-              <Button key="keep" label="Keep playing" onPress={() => void setClaude($, c => ({ ...c, state: 'idle' }))} />
-            </Box>
+            {row(
+              act('back', 'q', 'Back to Claude', () => closePane($), { color: 'success', bold: true }),
+              act('keep', 'k', 'Keep playing', () => setClaude($, c => ({ ...c, state: 'idle' }))),
+            )}
           </Box>
         )
       }
@@ -1094,13 +1163,59 @@ export const register: Register = (on, options) => {
       <Text color={fl.tone === 'error' ? 'error' : fl.tone === 'warn' ? 'warning' : 'success'}>{fl.text}</Text>
     ) : null
 
-    const exitButton = <Button key="exit" hotkey="q" role="dismiss" label="Exit" onPress={() => void closePane($)} />
+    // The arrow-key bar: one click on it and ← / → swipe (the panel's own focus ring keeps
+    // the arrows otherwise). Only where the surface hands a region raw keys.
+    const keysBar = (screen: 'card' | 'quote') => {
+      if (e.surface !== 'terminal' && e.surface !== 'desktop') return null
+      const { Client } = $.ui.resolve(e)
+      return (
+        <Box marginTop={1}>
+          <Client key="keys" module="./keys.tsx" props={{ screen }} />
+        </Box>
+      )
+    }
 
+    // "Back to Claude" holds q while Claude's done banner shows.
+    const exitButton = cl.state === 'done' ? null : act('exit', 'q', 'Close', () => closePane($))
+
+    // One line on top: who you are and how you're doing.
+    const prof = await read($, profile)
+    const sum = await read($, summary)
+    const tradeMode = sum?.trading_mode ?? prof.tradingMode
+    const titleLine = (
+      <Text>
+        <Text bold color="claude">
+          Ticksy
+        </Text>
+        <Text dimColor>
+          {prof.handle ? `   @${prof.handle}` : ''}
+          {sum ? `   ${sum.open ?? 0} open   ` : ''}
+        </Text>
+        {sum ? <Text color={(sum.unrealized_pnl ?? 0) >= 0 ? 'success' : 'error'}>{F.usd(sum.unrealized_pnl ?? 0, true)}</Text> : null}
+        <Text dimColor>{tradeMode ? `   ${tradeMode}` : ''}</Text>
+      </Text>
+    )
+
+    // How to drive it, at the bottom of every screen.
+    const hint = (
+      <Text dimColor>
+        {e.props.isFocused
+          ? 'Press the key beside an action, or click it  ·  Tab moves  ·  Esc back to Claude'
+          : 'Click the panel to use the keys  ·  Esc back to Claude'}
+      </Text>
+    )
+
+    // No borders or rules: sections are set apart by space alone, so the panel reads as
+    // part of the terminal rather than a box beside it.
     const frame = (...body: RenderChildren[]) => (
-      <Box flexDirection="column" rowGap={0}>
-        {banner}
-        {flashLine}
-        {body}
+      <Box flexDirection="column" paddingX={1}>
+        {titleLine}
+        {banner ? <Box marginTop={1}>{banner}</Box> : null}
+        {flashLine ? <Box marginTop={1}>{flashLine}</Box> : null}
+        <Box flexDirection="column" marginTop={1}>
+          {body}
+        </Box>
+        <Box marginTop={1}>{hint}</Box>
       </Box>
     )
 
@@ -1111,10 +1226,7 @@ export const register: Register = (on, options) => {
       return frame(
         <Text color="error">{ph.message ?? `Can't reach the Ticksy API at ${rt.base}.`}</Text>,
         <Text dimColor>Check your connection. Ticksy tries again by itself every 15 s, or press Retry.</Text>,
-        <Box flexDirection="row" columnGap={1}>
-          <Button key="retry" hotkey="r" variant="primary" label="Retry" onPress={() => void boot($, true)} />
-          {exitButton}
-        </Box>,
+        row(act('retry', 'r', 'Retry', () => boot($, true), { color: 'success', bold: true }), exitButton),
       )
     }
 
@@ -1146,12 +1258,13 @@ export const register: Register = (on, options) => {
           <Text dimColor>Start broad; you narrow it down next. No sports or esports.</Text>,
           ob.loading ? <Text dimColor>Loading…</Text> : null,
           ob.error ? <Text color="error">{ob.error}</Text> : null,
-          ...ob.categories.map(c => {
+          ...ob.categories.map((c, i) => {
             const picked = ob.chosen.includes(c.slug)
             return (
               <Button
                 key={`cat:${c.slug}`}
                 plain
+                {...(i < 9 ? { hotkey: String(i + 1) } : {})}
                 onPress={() =>
                   void setOnboarding($, o => ({
                     ...o,
@@ -1159,15 +1272,18 @@ export const register: Register = (on, options) => {
                   }))
                 }
               >
-                {picked ? '☑ ' : '☐ '}
-                {c.label} <Text dimColor>{c.blurb ?? ''}</Text>
+                <Text color={picked ? 'success' : undefined}>{picked ? '☑ ' : '☐ '}</Text>
+                <Text bold={picked}>{c.label}</Text> <Text dimColor>{c.blurb ?? ''}</Text>
               </Button>
             )
           }),
-          <Box flexDirection="row" columnGap={1}>
-            <Button key="next" variant="primary" label="Next" onPress={() => void onboardingNext($)} />
-            {ob.error ? <Button key="retry" label="Retry" onPress={() => void startOnboarding($)} /> : null}
+          <Box marginTop={1}>
+            {row(
+              act('next', 'n', 'Next →', () => onboardingNext($), { color: 'success', bold: true }),
+              ob.error ? act('retry', 'r', 'Retry', () => startOnboarding($)) : null,
+            )}
           </Box>,
+          <Text dimColor>Press a number to tick a category, then n.</Text>,
         )
       }
       if (ob.stage === 'topics') {
@@ -1180,17 +1296,17 @@ export const register: Register = (on, options) => {
           </Text>,
           ob.loading ? <Text dimColor>Loading what's trading on Polymarket…</Text> : null,
           ob.error ? <Text color="error">{ob.error}</Text> : null,
-          ...ob.options.map(opt => (
+          ...ob.options.map((opt, i) => (
             <Box key={`row:${opt.key}`} flexDirection="row" columnGap={1}>
-              <Button key={`pick:${opt.key}`} plain onPress={() => void togglePick($, opt)}>
-                {ob.picks[opt.key] ? '☑ ' : '☐ '}
+              <Button key={`pick:${opt.key}`} plain {...(i < 9 ? { hotkey: String(i + 1) } : {})} onPress={() => void togglePick($, opt)}>
+                <Text color={ob.picks[opt.key] ? 'success' : undefined}>{ob.picks[opt.key] ? '☑ ' : '☐ '}</Text>
                 <Text dimColor>{opt.kind === 'tag' ? '[topic] ' : '[market] '}</Text>
                 {opt.label} <Text dimColor>{opt.note}</Text>
               </Button>
               {opt.kind === 'tag' && ob.trail.length < 3 ? (
                 <Button
                   key={`drill:${opt.key}`}
-                  label="›"
+                  label="more ›"
                   onPress={() =>
                     void (async () => {
                       await setOnboarding($, o => ({ ...o, trail: [...o.trail, { slug: opt.slug, label: opt.label }] }))
@@ -1201,21 +1317,18 @@ export const register: Register = (on, options) => {
               ) : null}
             </Box>
           )),
-          <Box flexDirection="row" columnGap={1}>
-            {ob.trail.length ? (
-              <Button
-                key="up"
-                label="‹ Up a level"
-                onPress={() =>
-                  void (async () => {
+          <Box marginTop={1}>
+            {row(
+              act('next', 'n', 'Next →', () => onboardingNext($), { color: 'success', bold: true }),
+              ob.trail.length
+                ? act('up', 'u', '‹ Up a level', async () => {
                     await setOnboarding($, o => ({ ...o, trail: o.trail.slice(0, -1) }))
                     await loadTopics($)
-                  })()
-                }
-              />
-            ) : null}
-            <Button key="next" variant="primary" label="Next" onPress={() => void onboardingNext($)} />
+                  })
+                : null,
+            )}
           </Box>,
+          <Text dimColor>Press a number to tick a topic or market · "more ›" narrows a topic · n when done.</Text>,
         )
       }
       if (ob.stage === 'stake') {
@@ -1240,6 +1353,7 @@ export const register: Register = (on, options) => {
             onSubmit={() => void onboardingNext($)}
           />,
           <Button key="build" variant="primary" label="Build my agent" onPress={() => void onboardingNext($)} />,
+          <Text dimColor>Type a number, Enter to build.</Text>,
         )
       }
       const icon = (s: string) => (s === 'done' ? '✓' : s === 'running' ? '●' : s === 'error' ? '✗' : '○')
@@ -1256,7 +1370,7 @@ export const register: Register = (on, options) => {
             {s.label} <Text dimColor>{s.detail ?? ''}</Text>
           </Text>
         )),
-        ob.stage === 'done' ? <Button key="go" variant="primary" autoFocus label="See my first cards" onPress={() => void onboardingNext($)} /> : null,
+        ob.stage === 'done' ? act('go', 'g', 'See my first cards →', () => onboardingNext($), { color: 'success', bold: true, focus: true }) : null,
       )
     }
 
@@ -1285,15 +1399,17 @@ export const register: Register = (on, options) => {
           {paper ? <Text color="warning">Paper trading is on: trades are simulated until the server switches to live.</Text> : null}
           <Button
             key="copy"
+            plain
             hotkey="c"
-            label="Copy address"
             onPress={press =>
               void (async () => {
                 const res = await $.ui.copy({ text: address, surface: press.surface })
                 await say($, res.isCopied ? 'Address copied.' : 'Could not copy here: select the address instead.', res.isCopied ? 'ok' : 'warn')
               })()
             }
-          />
+          >
+            Copy address
+          </Button>
         </Box>
       )
     }
@@ -1302,7 +1418,7 @@ export const register: Register = (on, options) => {
       return frame(
         <Text bold>Fund your agent</Text>,
         walletView(ov?.kind === 'wallet' ? ov.wallet : undefined, ov?.kind === 'wallet' ? ov.error : undefined),
-        <Button key="start" variant="primary" autoFocus label="Start swiping" onPress={() => void startSwiping($)} />,
+        <Box marginTop={1}>{row(act('start', 'g', 'Start swiping →', () => startSwiping($), { color: 'success', bold: true, focus: true }))}</Box>,
       )
     }
 
@@ -1351,18 +1467,23 @@ export const register: Register = (on, options) => {
             ) : null}
           </Box>,
           ov.status === 'placing' ? <Text>Placing the order…</Text> : null,
+          ov.status !== 'loading' ? keysBar('quote') : null,
           ov.status === 'ready' && !expired ? (
-            <Box flexDirection="row" columnGap={1}>
-              <Button key="place" variant="primary" autoFocus label="Place order" onPress={() => void confirmQuote($)} />
-              <Button key="cancel" hotkey="c" label="Cancel" onPress={() => void cancelQuote($)} />
-              <Text dimColor>expires in {left}s</Text>
+            <Box marginTop={1}>
+              {row(
+                act('place', 'y', 'Place order', () => confirmQuote($), { color: 'success', bold: true, focus: true }),
+                act('cancel', 'b', '‹ Back', () => cancelQuote($)),
+                <Text dimColor>price held {left}s</Text>,
+              )}
             </Box>
           ) : null,
           expired || ov.status === 'error' ? (
-            <Box flexDirection="row" columnGap={1}>
+            <Box marginTop={1} flexDirection="column">
               {expired ? <Text color="warning">Quote expired.</Text> : null}
-              <Button key="again" hotkey="r" variant="primary" autoFocus label="Get a fresh quote" onPress={() => void fetchQuote($)} />
-              <Button key="cancel" hotkey="c" label="Back" onPress={() => void cancelQuote($)} />
+              {row(
+                act('again', 'r', 'Get a fresh quote', () => fetchQuote($), { color: 'success', bold: true, focus: true }),
+                act('cancel', 'b', '‹ Back', () => cancelQuote($)),
+              )}
             </Box>
           ) : null,
         )
@@ -1389,11 +1510,12 @@ export const register: Register = (on, options) => {
           field('stop', 'Stop loss (¢)'),
           field('hours', 'Time limit (hours)'),
           ov.error ? <Text color="error">{ov.error}</Text> : null,
-          <Box flexDirection="row" columnGap={1}>
+          <Box marginTop={1} flexDirection="row" columnGap={1}>
             <Button key="save" variant="primary" label="Save" onPress={() => void saveEdit($)} />
             <Button key="reset" label="Use the agent's numbers" onPress={() => void resetEdit($)} />
-            <Button key="cancel" hotkey="c" label="Cancel" onPress={() => void setOverlay($, () => null)} />
+            <Button key="cancel" label="Back" onPress={() => void setOverlay($, () => null)} />
           </Box>,
+          <Text dimColor>Type a number in any field, Enter saves · Tab moves between fields.</Text>,
         )
       }
 
@@ -1403,7 +1525,7 @@ export const register: Register = (on, options) => {
           <Text dimColor>{ov.card.market.title}</Text>,
           ov.error ? <Text color="error">{ov.error}</Text> : null,
           ov.text ? <Markdown key="why" text={ov.text} /> : ov.error ? null : <Text dimColor>Loading the reasoning and checking it against Hedera…</Text>,
-          <Button key="close" hotkey="c" autoFocus label="Close" onPress={() => void setOverlay($, () => null)} />,
+          <Box marginTop={1}>{row(act('close', 'b', '‹ Back to the card', () => setOverlay($, () => null), { focus: true }))}</Box>,
         )
       }
 
@@ -1423,7 +1545,9 @@ export const register: Register = (on, options) => {
               </Text>
             </Box>
           )),
-          <Button key="close" hotkey="c" label="Close" onPress={() => void setOverlay($, () => null)} />,
+          <Box marginTop={1}>
+            <Button key="close" label="Back" onPress={() => void setOverlay($, () => null)} />
+          </Box>,
         )
       }
 
@@ -1431,7 +1555,7 @@ export const register: Register = (on, options) => {
         return frame(
           <Text bold>Wallet</Text>,
           walletView(ov.wallet, ov.error),
-          <Button key="close" label="Close" onPress={() => void setOverlay($, () => null)} />,
+          <Box marginTop={1}>{row(act('back-overlay', 'b', '‹ Back', () => setOverlay($, () => null)))}</Box>,
         )
       }
 
@@ -1440,7 +1564,9 @@ export const register: Register = (on, options) => {
         <Text dimColor>Type a headline, or leave it blank for the freshest story on your topics.</Text>,
         ov.error ? <Text color="error">{ov.error}</Text> : null,
         <Input key="headline" placeholder="e.g. Fed signals a cut in December" submitLabel="Send" autoFocus onSubmit={value => void feedNews($, value)} />,
-        <Button key="cancel" label="Cancel" onPress={() => void setOverlay($, () => null)} />,
+        <Box marginTop={1}>
+          <Button key="cancel" label="Back" onPress={() => void setOverlay($, () => null)} />
+        </Box>,
       )
     }
 
@@ -1453,19 +1579,30 @@ export const register: Register = (on, options) => {
       ['positions', 'Positions', '3'],
       ['agent', 'Agent', '4'],
     ]
+    // Tabs: the one you're on is bold and underlined in the accent color, the rest dim.
     const header = (
-      <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-        {tabs.map(([id, label, key]) => (
-          <Button key={`tab:${id}`} hotkey={key} label={label} {...(t === id ? { variant: 'primary' as const } : {})} onPress={() => void switchTab($, id)} />
+      <Box flexDirection="row" flexWrap="wrap" columnGap={3} marginBottom={1}>
+        {tabs.map(([id, label, hot]) => (
+          <Box key={`hover:tab:${id}`}>
+            <Button key={`tab:${id}`} plain hotkey={hot} hover={{ underline: true }} onPress={() => void switchTab($, id)}>
+              <Text {...(t === id ? { bold: true, underline: true, color: 'claude' } : { dimColor: true })}>{label}</Text>
+            </Button>
+          </Box>
         ))}
       </Box>
     )
+    // Everything that isn't about the card in front of you.
     const tools = (
-      <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-        <Button key="news" hotkey="n" label="Feed a headline" onPress={() => void setOverlay($, () => ({ kind: 'news' }))} />
-        <Button key="people" hotkey="f" label="People" onPress={() => void searchPeople($, '')} />
-        <Button key="wallet" hotkey="w" label="Wallet" onPress={() => void (async () => { await setOverlay($, () => ({ kind: 'wallet' })); await loadWallet($) })()} />
-        {exitButton}
+      <Box marginTop={1}>
+        {row(
+          act('news', 'n', 'Feed a headline', () => setOverlay($, () => ({ kind: 'news' }))),
+          act('people', 'f', 'Find people', () => searchPeople($, '')),
+          act('wallet', 'w', 'Wallet', async () => {
+            await setOverlay($, () => ({ kind: 'wallet' }))
+            await loadWallet($)
+          }),
+          exitButton,
+        )}
       </Box>
     )
 
@@ -1478,30 +1615,31 @@ export const register: Register = (on, options) => {
       if (!top) {
         const empty =
           mode === 'remix' ? (
-            <Box flexDirection="column">
+            <Box flexDirection="column" rowGap={1}>
               <Text bold>Remix is empty.</Text>
               <Text>
-                Remix deals you picks from agents you follow{stack.following ? ` (you follow ${stack.following})` : ''}.
+                Remix deals you picks from the agents of people you follow{stack.following ? ` (you follow ${stack.following})` : ''}.
               </Text>
+              <Text dimColor>Press f to find people to follow.</Text>
             </Box>
           ) : (
-            <Box flexDirection="column">
+            <Box flexDirection="column" rowGap={1}>
               <Text bold>You're all caught up.</Text>
               {stack.pending.length ? <Text dimColor>Your agent is reading: {stack.pending.slice(0, 2).join('; ')}</Text> : null}
-              <Text>New cards arrive as the news breaks.</Text>
+              <Text>New cards land here as the news breaks. This panel checks every few seconds.</Text>
+              <Text dimColor>Meanwhile: 2 shows friends' picks · n feeds your agent a headline · f finds people to follow.</Text>
             </Box>
           )
         return frame(
           header,
           stack.error ? <Text color="error">{stack.error}</Text> : null,
           empty,
-          lp ? <Button key="undo" hotkey="z" label="Undo pass" onPress={() => void undo($)} /> : null,
+          lp ? <Box marginTop={1}>{row(act('undo', 'u', '↶ Undo pass', () => undo($)))}</Box> : null,
           tools,
         )
       }
 
       const custom = (await read($, customs))[top.id] ?? {}
-      const prof = await read($, profile)
       const history = (await read($, histories))[top.id] ?? []
       const eid = top.event?.id
       const group = stack.cards.filter(c => c.event?.id === eid)
@@ -1529,24 +1667,28 @@ export const register: Register = (on, options) => {
         header,
         stack.error ? <Text color="error">{stack.error}</Text> : null,
         cardView,
+        keysBar('card'),
         ev.headline ? (
           <Box flexDirection="row" columnGap={1}>
             <Text dimColor>News:</Text>
             {ev.url ? <Link href={ev.url} label={ev.headline} /> : <Text>{ev.headline}</Text>}
           </Box>
         ) : null,
-        <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-          <Button key="pass" hotkey="h" label="← Pass" onPress={() => void pass($, mode)} />
-          <Button key="trade" hotkey="l" variant="primary" label="Trade →" onPress={() => void trade($, mode)} />
-          <Button key="edit" hotkey="e" label="Edit numbers" onPress={() => void openEdit($, mode)} />
-          <Button key="why" hotkey="r" label="Why?" onPress={() => void openReasoning($, mode)} />
-          <Button key="save" hotkey="s" label={top.saved ? 'Saved ★' : 'Save'} onPress={() => void toggleSave($, mode)} />
-          {lp ? <Button key="undo" hotkey="z" label="Undo pass" onPress={() => void undo($)} /> : null}
-          {mode === 'remix' && who?.user_id ? (
-            <Button key="follow-author" label={`Follow @${who.handle ?? ''}`} onPress={() => void follow($, who.user_id ?? '', true, who.handle)} />
-          ) : null}
+        // The two moves first and loudest, then everything else you can do with this card.
+        <Box marginTop={1} flexDirection="column">
+          {row(
+            act('pass', 'p', '← Pass', () => pass($, mode), { color: 'error', bold: true }),
+            act('trade', 't', 'Trade →', () => trade($, mode), { color: 'success', bold: true }),
+          )}
+          {row(
+            act('edit', 'e', 'Edit numbers', () => openEdit($, mode)),
+            act('why', 'r', 'Why this?', () => openReasoning($, mode)),
+            act('save', 's', top.saved ? 'Saved ★' : 'Save', () => toggleSave($, mode)),
+            lp ? act('undo', 'u', '↶ Undo pass', () => undo($)) : null,
+            mode === 'remix' && who?.user_id ? act('follow-author', 'o', `Follow @${who.handle ?? ''}`, () => follow($, who.user_id ?? '', true, who.handle)) : null,
+          )}
         </Box>,
-        <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
+        <Box marginTop={1} flexDirection="row" flexWrap="wrap" columnGap={3}>
           <Text dimColor>{stack.cards.length} in stack</Text>
           {top.market.url ? <Link href={top.market.url} label="Open on Polymarket ↗" /> : null}
         </Box>,
@@ -1616,25 +1758,29 @@ export const register: Register = (on, options) => {
         </Text>
       ) : null,
       a.preferences ? (
-        <Box flexDirection="column">
+        <Box flexDirection="column" marginTop={1}>
           <Text bold color="suggestion">
             What it learned from your trades
           </Text>
           <Text>{a.preferences}</Text>
         </Box>
       ) : null,
-      <Text bold color="suggestion">
-        News triggers
-      </Text>,
+      <Box marginTop={1}>
+        <Text bold color="suggestion">
+          News triggers
+        </Text>
+      </Box>,
       ...a.triggers.map(tr => (
         <Text dimColor={!tr.enabled}>
           {tr.enabled ? '● ' : '○ '}
           {tr.name ?? ''} <Text dimColor>{tr.topic ?? ''}</Text>
         </Text>
       )),
-      <Text bold color="suggestion">
-        Recent news it read
-      </Text>,
+      <Box marginTop={1}>
+        <Text bold color="suggestion">
+          Recent news it read
+        </Text>
+      </Box>,
       ...a.events.map(ev => (
         <Text>
           <Text dimColor>{ev.status === 'matched' ? '✓' : ev.status === 'no_match' ? '·' : ev.status === 'error' ? '✗' : '…'} </Text>
@@ -1642,7 +1788,7 @@ export const register: Register = (on, options) => {
           <Text dimColor> {ev.cards ? `${ev.cards} cards` : (ev.no_match_reason ?? ev.status ?? '')}</Text>
         </Text>
       )),
-      <Button key="pause" hotkey="p" label={active ? 'Pause agent' : 'Resume agent'} onPress={() => void togglePause($)} />,
+      <Box marginTop={1}>{row(act('pause', 'a', active ? '❚❚ Pause agent' : '▶ Resume agent', () => togglePause($), { color: active ? 'warning' : 'success' }))}</Box>,
       tools,
     )
   })

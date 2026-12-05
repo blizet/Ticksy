@@ -1,6 +1,6 @@
 // The top card of the stack, drawn where the surface hands us the pointer
 // (the terminal and the desktop app). Left-click passes, right-click trades;
-// once a click has given it the keys, ← / h pass and → / l trade.
+// once a click has given it the keys, ← / p pass and → / t trade.
 import type { ClientModule } from 'claude-code'
 
 type Seg = [string, string]
@@ -37,8 +37,8 @@ const Card: ClientModule<Props, State> = (props, surface) => {
     else if (ev.type === 'down' && ev.button === 'right') surface.post({ action: 'trade', id: props.id })
   })
   surface.onKey(ev => {
-    if (ev.key === 'left' || ev.key === 'h') surface.post({ action: 'pass', id: props.id })
-    else if (ev.key === 'right' || ev.key === 'l') surface.post({ action: 'trade', id: props.id })
+    if (ev.key === 'left' || ev.key === 'p' || ev.key === 'h') surface.post({ action: 'pass', id: props.id })
+    else if (ev.key === 'right' || ev.key === 't' || ev.key === 'l') surface.post({ action: 'trade', id: props.id })
   })
 
   return (

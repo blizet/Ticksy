@@ -85,10 +85,12 @@ function engine(on: On, signedIn: boolean) {
   mock.env(on, {})
   const clock = mock.clock(on, { now: 1_000_000 })
   const opened: string[] = []
+  const backgrounds: (string | undefined)[] = []
   const open = new Set<string>()
   on('command.register', () => ({ value: { command: 'ticksy' } }))
   on('ui.open', (_$, e) => {
     opened.push(e.id)
+    backgrounds.push(e.backgroundColor)
     open.add(e.id)
     return { value: { isPlaced: true } }
   })
@@ -105,7 +107,7 @@ function engine(on: On, signedIn: boolean) {
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await clock.advance(1)
   }
-  return { clock, opened, start }
+  return { clock, opened, backgrounds, start }
 }
 
 test('without a reachable API the panel says so and offers a retry', async ($, on) => {
@@ -239,4 +241,64 @@ test('the panel says when Claude is waiting for approval, and clears it once a t
   expect(await ui.find({ type: 'Text', text: /needs your approval/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /Claude is working/ })).toBeDefined()
   await ui.unmount()
+})
+
+test('the panel opens on the terminal\'s own background, and every action shows its key', async ($, on) => {
+  const { backgrounds, start } = engine(on, true)
+  fakeApi(on, READY)
+  on('turn.start', (_$, e) => ({ turnId: e.turnId }))
+  await start($)
+
+  await $.turn.start({ text: 'refactor the parser', turnId: 't2' })
+  expect(backgrounds).toEqual(['transparent'])
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const drawn = JSON.stringify(await ui.drawn())
+  for (const [key, hotkey] of [['tab:for_you', '1'], ['tab:agent', '4'], ['pass', 'p'], ['trade', 't'], ['edit', 'e'], ['why', 'r'], ['news', 'n'], ['exit', 'q']]) {
+    expect(drawn).toContain(`"key":"${key}"`)
+    expect(drawn).toContain(`"hotkey":"${hotkey}"`)
+  }
+  // The bottom line says how to drive it.
+  expect(await ui.find({ type: 'Text', text: /Esc back to Claude/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('after a click on the arrow-key bar, ← passes, → quotes and Enter places the order', async ($, on) => {
+  const { start } = engine(on, true)
+  const calls = fakeApi(on, {
+    ...READY,
+    'POST /api/cards/c2/swipe': () => ({}),
+    'POST /api/cards/c2/quote': () => ({ ...QUOTE, id: 'q2' }),
+    'POST /api/quotes/q2/confirm': () => ({ position: { status: 'open' } }),
+  })
+  await start($)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Client', key: 'keys' })).toBeDefined()
+  // A click on the bar only takes the keys: no swipe.
+  await ui.pointer({ type: 'down', x: 2, y: 0, button: 'left', in: 'keys' })
+  expect(calls.filter(c => c.path.endsWith('/swipe'))).toHaveLength(0)
+
+  await ui.key({ key: 'left', in: 'keys' })
+  expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/cards/c1/swipe', body: { direction: 'left', mode: 'for_you' } }))
+  expect(await ui.find({ type: 'Text', text: /oil close above/, in: 'card' })).toBeDefined()
+
+  await ui.key({ key: 'right', in: 'keys' })
+  expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/cards/c2/quote' }))
+  // The bar stays on the quote screen, so Enter confirms without the mouse.
+  await ui.key({ key: 'return', in: 'keys' })
+  expect(calls).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/quotes/q2/confirm' }))
+  await ui.unmount()
+})
+
+test('without raw keys (VS Code panel, mobile) there is no arrow-key bar, only the buttons', async ($, on) => {
+  const { start } = engine(on, true)
+  fakeApi(on, READY)
+  await start($)
+  for (const surface of ['vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ key: 'keys' })).toBeUndefined()
+    expect(await ui.find({ key: 'pass' })).toBeDefined()
+    await ui.unmount()
+  }
 })

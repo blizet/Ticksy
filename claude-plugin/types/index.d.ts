@@ -182,6 +182,7 @@ declare module 'claude-code' {
       flash: Shaped<Flash>
       armed: Shaped<string | null>
       now: Shaped<number>
+      summary: Shaped<Summary | null>
     }
   }
 }
